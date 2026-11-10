@@ -28,6 +28,7 @@ PDF_LIMIT_BYTES = 30 * 1024 * 1024  # API request limit is 32MB incl. base64 ove
 PDF_LIMIT_PAGES = 600
 
 _client = None
+NO_BROTLI = "gzip, deflate"
 
 
 def client() -> anthropic.Anthropic:
@@ -35,7 +36,11 @@ def client() -> anthropic.Anthropic:
     if _client is None:
         # Streams send events (and pings) continuously, so a 3-minute silence means
         # the connection is stuck: fail and retry instead of waiting forever.
-        _client = anthropic.Anthropic(max_retries=2, timeout=anthropic.Timeout(900, connect=20, read=180))
+        # Ask for gzip/deflate only: with an old Brotli package installed (brotlicffi < 1.2,
+        # brotli < 1.2) the HTTP client fails on brotli-compressed responses ("decompress()
+        # got an unexpected keyword argument 'output_buffer_limit'").
+        _client = anthropic.Anthropic(max_retries=2, timeout=anthropic.Timeout(900, connect=20, read=180),
+                                      default_headers={"Accept-Encoding": NO_BROTLI})
     return _client
 
 
