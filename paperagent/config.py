@@ -36,6 +36,8 @@ TIMEZONE = ZoneInfo(os.environ.get("DISPLAY_TIMEZONE", "Asia/Seoul"))
 
 # Heroku sets DYNO on every dyno; its filesystem is wiped on each restart.
 ON_HEROKU = "DYNO" in os.environ
+# Fly.io sets FLY_APP_NAME on its machines (one always-on machine runs everything).
+ON_FLY = bool(os.environ.get("FLY_APP_NAME"))
 
 
 def database_url() -> str:
@@ -104,10 +106,10 @@ DEFAULT_TECH_SOURCES = [s.strip() for s in os.environ.get("TECH_SOURCES", "githu
 # add-on runs `python -m paperagent run --if-due` instead.
 SCHEDULER_ENABLED = os.environ.get("SCHEDULER_ENABLED", "0" if ON_HEROKU or ON_VERCEL else "1") == "1"
 
-# Where runs happen. "local": in a thread of this server (one machine). "remote":
-# the dashboard only queues the work (jobs table) and asks a worker to start -
-# the GitHub Actions workflow .github/workflows/worker.yml, which also runs hourly.
-# Serverless hosts such as Vercel cannot run them, so it is the default there.
+# Where runs happen. "local": in a thread of this server (one always-on machine,
+# e.g. Fly.io). "remote": the dashboard only queues the work (jobs table) for a
+# separate `python -m paperagent worker` - for serverless hosts such as Vercel,
+# where it is the default.
 WORKER_MODE = os.environ.get("WORKER_MODE") or ("remote" if ON_VERCEL else "local")
 # Starting the worker right away (workflow_dispatch). Without a token the queued
 # work waits for the worker's next scheduled run.

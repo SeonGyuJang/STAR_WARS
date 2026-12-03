@@ -198,3 +198,32 @@ def test_secret_key_is_stable_without_one(monkeypatch):
     monkeypatch.setenv("DATABASE_URL", "postgresql://x")
     a = config._secret_key()
     assert a == config._secret_key() and a != "change-me" and "pw" not in a
+
+
+def test_fly_runs_everything_in_one_machine(monkeypatch, fresh_db):
+    """On Fly.io: health check, https links behind the proxy, and a run cut off by a deploy is freed at start."""
+    monkeypatch.setattr(config, "ON_FLY", True)
+    monkeypatch.setattr(config, "WORKER_MODE", "local")
+    run_id = db.start_run("schedule")  # left 'running' by the machine that was replaced
+    app = create_app(start_scheduler=False)
+    assert db.get_run(run_id)["status"] == "aborted" and not pipeline.is_running()
+    c = app.test_client()
+    r = c.get("/healthz")
+    assert r.status_code == 200 and r.data == b"ok"
+    r = c.get("/login", headers={"X-Forwarded-Proto": "https", "X-Forwarded-Host": "starwars.fly.dev"})
+    assert r.status_code == 200
+    from werkzeug.middleware.proxy_fix import ProxyFix
+
+    assert isinstance(app.wsgi_app, ProxyFix) and app.wsgi_app.x_for == 0  # client IPs are not trusted from headers
+
+
+def test_fly_files_are_consistent():
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent
+    fly = (root / "fly.toml").read_text()
+    assert 'auto_stop_machines = "off"' in fly and "min_machines_running = 1" in fly and 'path = "/healthz"' in fly
+    assert 'release_command = "python -m paperagent initdb"' in fly
+    docker = (root / "Dockerfile").read_text()
+    assert "playwright install --with-deps chromium" in docker and '"-w", "1"' in docker and "wsgi:app" in docker
+    assert not (root / ".github" / "workflows" / "worker.yml").exists()  # no hourly job failing without secrets

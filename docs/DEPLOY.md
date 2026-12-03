@@ -1,96 +1,104 @@
-# Vercel + Supabase로 공개하기
+# Fly.io로 공개하기
 
-STAR WARS를 누구나 볼 수 있게 공개하는 방법입니다. 역할을 세 곳에 나눕니다.
+STAR WARS를 누구나 볼 수 있게 공개하는 방법입니다. **Fly.io의 서버 한 대**가 모든 일을 맡습니다.
 
-| 곳 | 하는 일 |
-|---|---|
-| **Vercel** | 대시보드. 방문자는 논문·테크 목록과 정리본만 봅니다. 관리자는 로그인해서 설정하고 실행을 요청합니다. |
-| **Supabase** | 데이터베이스(Postgres)와 카드 이미지·영상·그림 저장소(Storage). |
-| **GitHub Actions** | 작업 서버. 논문 수집, PDF 정독, 카드뉴스 렌더링처럼 오래 걸리는 일을 합니다. 매시간 돌고, 관리자가 실행 버튼을 누르면 바로 시작합니다. |
+- **대시보드:** 방문자는 논문·테크 목록과 정리본만 보고, 관리자는 로그인해서 설정하고 실행합니다.
+- **정기 실행:** 앱 안의 스케줄러가 30분마다 실행 간격이 지났는지 확인하고, 지났으면 돌립니다.
+- **실행:** 논문 수집, PDF 정독, 평가와 리뷰 작성, Chromium으로 카드뉴스 렌더링, 영상 만들기까지 서버 안에서 합니다.
 
-> [!NOTE]
-> Vercel 함수는 응답을 보내면 끝나고(최대 60초), Chromium·ffmpeg를 실을 수 없습니다. 그래서 Vercel의 대시보드는 실행 요청을 `jobs` 테이블에 넣기만 하고, GitHub Actions의 작업 서버가 그 요청을 처리합니다. 두 곳은 같은 Supabase 데이터베이스를 봅니다.
+데이터는 **Supabase**(Postgres와 이미지 저장소)에 둡니다. 서버를 다시 배포하거나 옮겨도 데이터가 그대로 남습니다.
 
 ```mermaid
 flowchart LR
-    V[방문자] --> D[Vercel 대시보드]
-    A[관리자] -->|실행·다시 만들기| D
-    D -->|jobs에 요청| DB[(Supabase Postgres)]
-    D -->|workflow_dispatch| W[GitHub Actions 작업 서버]
-    W -->|요청 처리, 매시간 정기 실행| DB
-    W -->|카드 이미지·영상| S[(Supabase Storage)]
-    D -->|이미지 보여 주기| S
+    V[방문자] --> F
+    A[관리자] --> F
+    subgraph F[Fly.io 서버 한 대]
+      W[대시보드] --- S[스케줄러] --- R[실행: 정독 · 리뷰 · 카드뉴스]
+    end
+    F --> DB[(Supabase Postgres)]
+    F --> ST[(Supabase Storage)]
 ```
 
-## 1. Supabase
+> [!NOTE]
+> 서버는 항상 켜 둡니다(`fly.toml`의 `auto_stop_machines = "off"`). 꺼져 있으면 정기 실행이 돌지 않습니다. Chromium과 PDF 정독 때문에 메모리는 1GB로 잡아 두었습니다.
 
-1. [supabase.com](https://supabase.com)에서 새 프로젝트를 만듭니다. 지역은 Seoul(ap-northeast-2)을 권장합니다.
-2. **연결 문자열:** 프로젝트 화면 위쪽 **Connect**에서 **Transaction pooler**(포트 `6543`)의 URI를 복사하고 `[YOUR-PASSWORD]`를 데이터베이스 비밀번호로 바꿉니다. 이것이 `DATABASE_URL`입니다.
+## 1. Supabase 준비
+
+1. [supabase.com](https://supabase.com)에서 새 프로젝트를 만듭니다. 지역은 서버와 가까운 곳(예: Northeast Asia)을 고르세요.
+2. **연결 문자열:** 프로젝트 화면 위쪽 **Connect**에서 **Session pooler** URI를 복사하고 `[YOUR-PASSWORD]`를 데이터베이스 비밀번호로 바꿉니다. 이것이 `DATABASE_URL`입니다. 테이블은 첫 배포 때 자동으로 만들어집니다.
    ```
-   postgresql://postgres.<프로젝트>:<비밀번호>@aws-0-ap-northeast-2.pooler.supabase.com:6543/postgres
+   postgresql://postgres.<프로젝트>:<비밀번호>@aws-0-<지역>.pooler.supabase.com:5432/postgres
    ```
-   테이블은 처음 접속할 때 자동으로 만들어집니다.
-3. **Storage 키:** **Project Settings → API**에서 Project URL(`SUPABASE_URL`)과 `service_role` 키(`SUPABASE_SERVICE_ROLE_KEY`)를 복사합니다. 버킷(`starwars`)은 첫 업로드 때 **비공개**로 자동으로 만들어집니다. `service_role` 키는 서버에만 넣고 절대 공개하지 마세요.
+3. **Storage 키:** **Project Settings → API**에서 Project URL(`SUPABASE_URL`)과 `service_role` 키(`SUPABASE_SERVICE_ROLE_KEY`)를 복사합니다. 이미지 버킷(`starwars`)은 첫 업로드 때 **비공개**로 자동으로 만들어집니다. `service_role` 키는 서버에만 넣고 절대 공개하지 마세요.
 
-## 2. GitHub Actions 작업 서버
+> Supabase 없이 Fly 볼륨 하나에 SQLite와 이미지를 둘 수도 있습니다. 이 경우 `fly.toml` 맨 아래 주석의 `[mounts]`를 켜고 볼륨을 만들면 됩니다. 다만 서버를 늘리거나 옮기기 어려우니 Supabase를 권장합니다.
 
-워크플로 파일은 `.github/workflows/worker.yml`에 있습니다. 정기 실행과 수동 시작은 **기본 브랜치(main)에 있는 워크플로**만 동작하므로, 이 파일을 main에 병합해 두세요.
+## 2. Fly.io 앱 만들기
 
-1. 저장소 **Settings → Secrets and variables → Actions → Secrets**에 넣습니다.
+1. [flyctl](https://fly.io/docs/flyctl/install/)을 설치하고 로그인합니다.
+   ```bash
+   fly auth login
+   ```
+2. 저장소 폴더에서 앱을 만듭니다. 이미 들어 있는 `fly.toml`과 `Dockerfile`을 그대로 씁니다.
+   ```bash
+   fly launch --no-deploy --copy-config --name <앱 이름>
+   ```
+   `fly.toml`의 `app =`이 그 이름으로 바뀝니다. 지역(`primary_region`)은 도쿄(`nrt`)가 기본이고, `fly platform regions`로 다른 곳을 볼 수 있습니다.
 
-   | 이름 | 값 |
-   |---|---|
-   | `DATABASE_URL` | 1단계의 연결 문자열 |
-   | `SUPABASE_URL` | 1단계의 Project URL |
-   | `SUPABASE_SERVICE_ROLE_KEY` | 1단계의 service_role 키 |
-   | `ANTHROPIC_API_KEY` | Claude API 키 |
-   | `SEMANTIC_SCHOLAR_API_KEY` | (선택) 인용 추적 |
+## 3. 비밀값 넣기
 
-2. 같은 화면의 **Variables**에는 공개해도 되는 값을 넣습니다: `OPENALEX_MAILTO`(본인 이메일), `CARD_HANDLE`.
-3. **Actions** 탭에서 `worker` 워크플로를 한 번 **Run workflow**로 실행해 보세요. 로그 끝에 `{'jobs_done': ..., 'scheduled_run': ...}`가 나오면 정상입니다. 첫 실행은 Chromium 설치 때문에 3~5분 걸립니다.
+```bash
+fly secrets set \
+  ANTHROPIC_API_KEY=sk-ant-... \
+  ADMIN_PASSWORD=관리자비밀번호 \
+  SECRET_KEY=$(python -c "import secrets; print(secrets.token_urlsafe(48))") \
+  DATABASE_URL='postgresql://postgres.<프로젝트>:<비밀번호>@...pooler.supabase.com:5432/postgres' \
+  SUPABASE_URL=https://<프로젝트>.supabase.co \
+  SUPABASE_SERVICE_ROLE_KEY=eyJ... \
+  OPENALEX_MAILTO=you@example.com
+```
 
-> 공개 저장소의 GitHub Actions는 무료입니다. 비공개 저장소는 계정의 무료 분량(월 2,000분)을 씁니다.
+선택 항목도 같은 방법으로 넣습니다.
 
-## 3. Vercel
+| 이름 | 쓰임 |
+|---|---|
+| `CARD_HANDLE` | 카드뉴스에 찍히는 계정 (기본 `@starwars.research`) |
+| `SEMANTIC_SCHOLAR_API_KEY` | 인용 추적 |
+| `GITHUB_TOKEN` | GitHub Trending을 못 읽을 때 쓰는 검색 API의 한도 늘리기 |
+| `FIGMA_TOKEN`, `ADMIN_API_TOKEN` | 카드뉴스 Figma 편집 (아래 5단계) |
 
-1. [vercel.com](https://vercel.com)에서 **Add New → Project**로 이 저장소를 가져옵니다. Framework Preset은 **Other**로 두면 됩니다. `vercel.json`이 모든 주소를 `api/index.py`(Flask 앱)로 보냅니다.
-2. **Environment Variables**에 넣습니다.
+## 4. 배포
 
-   | 이름 | 값 |
-   |---|---|
-   | `DATABASE_URL` | 1단계의 연결 문자열 (Transaction pooler) |
-   | `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` | 1단계의 값 |
-   | `ADMIN_PASSWORD` | 관리자 비밀번호 (꼭 넣으세요) |
-   | `SECRET_KEY` | 긴 임의 문자열: `python -c "import secrets; print(secrets.token_urlsafe(48))"` |
-   | `ANTHROPIC_API_KEY` | Claude API 키 (설정 화면의 API 확인용) |
-   | `GITHUB_DISPATCH_TOKEN` | (권장) 아래 4단계의 토큰 |
-   | `GITHUB_REPO` | `SeonGyuJang/STAR_WARS` (다른 저장소면 그 이름) |
-   | `FIGMA_TOKEN`, `ADMIN_API_TOKEN` | (선택) 카드 편집용, 아래 5단계 |
+```bash
+fly deploy
+```
 
-3. **Deploy**를 누릅니다. 배포 주소를 열어 목록 화면이 나오면 성공입니다. `/login`에서 관리자로 로그인하면 트렌드·대기열·설정이 보입니다.
+- **처음 배포:** Docker 이미지에 Python 패키지, Chromium, 한글·이모지 글꼴을 설치하므로 몇 분 걸립니다.
+- **새 버전으로 바꾸기 전:** `python -m paperagent initdb`로 테이블과 새 컬럼을 준비합니다(`release_command`).
+- **배포 직후 확인:**
+  ```bash
+  fly status          # 서버가 started 인지
+  fly logs            # "scheduler started: checks every 30 min" 이 보이면 정기 실행 준비 완료
+  fly open            # 브라우저로 열기
+  ```
+  `https://<앱 이름>.fly.dev`에 목록 화면이 나오면 성공입니다. `/login`에서 관리자로 로그인하면 트렌드·대기열·설정이 보이고, **지금 한 번 실행**을 누르면 바로 그 서버에서 돌기 시작합니다.
 
-Vercel은 `requirements.txt`(대시보드에 필요한 가벼운 패키지)만 설치합니다. PDF·Chromium·영상용 패키지는 `requirements-worker.txt`에 있고 작업 서버에서만 설치합니다.
-
-## 4. 실행 버튼으로 작업 서버 바로 시작하기 (권장)
-
-토큰이 없으면 관리자가 누른 실행은 대기열에 들어가 다음 정기 실행(매시간 17분) 때 처리됩니다. 바로 시작하려면:
-
-1. GitHub **Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token**
-2. Repository access: 이 저장소만, Permissions: **Actions: Read and write**
-3. 만든 토큰을 Vercel의 `GITHUB_DISPATCH_TOKEN`에 넣고 다시 배포합니다.
-
-이제 **지금 실행**, **지금 읽기**, **카드 다시 만들기** 등을 누르면 1~3분 안에 작업 서버가 시작되고, 진행 상황은 실행 콘솔과 **설정 → 작업 서버**에서 보입니다.
+이후 코드를 고쳤을 때는 `fly deploy`만 다시 하면 됩니다([사용 설명서 5장](USAGE.md#5-flyio에-변경-사항-올리기)). 배포 때문에 서버가 재시작되면, 돌던 실행은 새 서버가 켜질 때 "중단"으로 정리되고 읽던 논문은 대기열로 돌아갑니다.
 
 ## 5. 카드뉴스를 Figma에서 고치기 (선택)
 
-1. **Claude Code에 Figma 연결:** 이 저장소의 `.mcp.json`에 Figma MCP 원격 서버가 들어 있습니다. Claude Code에서 `/mcp`로 Figma에 로그인합니다. Figma 파일에 쓰려면 Full seat가 필요합니다.
-2. **토큰:** Vercel에 `ADMIN_API_TOKEN`(긴 임의 문자열)을 넣고, Claude Code를 실행하는 터미널에 같은 값을 `STARWARS_ADMIN_TOKEN`으로, 대시보드 주소를 `STARWARS_URL`로 둡니다.
+1. **Claude Code에 Figma 연결:** 저장소의 `.mcp.json`에 Figma MCP 원격 서버가 들어 있습니다. Claude Code에서 `/mcp`로 Figma에 로그인합니다. Figma 파일에 쓰려면 Full seat가 필요합니다.
+2. **토큰:**
+   ```bash
+   fly secrets set ADMIN_API_TOKEN=<긴 임의 문자열> FIGMA_TOKEN=<Figma 개인 토큰>
+   ```
+   Claude Code를 실행하는 터미널에는 같은 값을 `STARWARS_ADMIN_TOKEN`으로, 대시보드 주소(`https://<앱 이름>.fly.dev`)를 `STARWARS_URL`로 둡니다. Figma 토큰은 **Settings → Security → Personal access tokens**에서 `file_content:read` 권한으로 만듭니다.
 3. **Figma로 보내기:** Claude Code에서 `/card-news-figma paper 12`처럼 실행하면 카드가 Figma 프레임(card_01 …)으로 만들어집니다.
-4. **가져오기:** Figma에서 고친 뒤, 논문 페이지의 **카드 직접 편집 → Figma에서 가져오기**에 파일 주소를 넣습니다. 이 버튼은 Vercel의 `FIGMA_TOKEN`(Figma **Settings → Security → Personal access tokens**, `file_content:read`)으로 프레임을 PNG로 내보내 카드를 바꿉니다. 원래 카드는 보관되어 **원래 카드로 되돌리기**로 복구할 수 있습니다.
+4. **가져오기:** Figma에서 고친 뒤, 논문 페이지의 **카드 직접 편집 → Figma에서 가져오기**에 파일 주소를 넣습니다. 원래 카드는 보관되어 **원래 카드로 되돌리기**로 복구할 수 있습니다.
 
 ## 알아 둘 점
 
-- **PDF 올리기:** Vercel은 요청 크기를 4.5MB로 제한하므로, 대시보드에서 올리는 PDF는 한 번에 약 4MB까지입니다. 더 큰 논문은 arXiv 링크로 추가하거나 로컬에서 올리세요.
-- **실행 중 표시:** 작업 서버가 같은 데이터베이스에 진행 상황을 쓰므로, 실행 콘솔과 강제 종료는 Vercel에서도 그대로 동작합니다.
-- **이미지 전달:** 카드 이미지는 대시보드가 Supabase에서 읽어 보여 주고, 영상과 ZIP은 1시간짜리 서명 링크로 Supabase에서 바로 내려받게 합니다.
-- **비용:** Vercel Hobby, Supabase Free, 공개 저장소의 GitHub Actions로 시작할 수 있습니다. 실제 비용은 Claude API 사용료가 대부분입니다.
+- **비용:** Fly.io는 쓴 만큼 냅니다. 1GB 서버 한 대를 항상 켜 두는 비용이 기본이고, 정확한 금액은 [Fly.io 요금표](https://fly.io/docs/about/pricing/)에서 확인하세요. Supabase는 무료 플랜으로 시작할 수 있습니다. 실제 비용의 대부분은 Claude API 사용료입니다.
+- **메모리가 부족할 때:** 실행 중 서버가 재시작되거나 로그에 메모리 부족이 보이면 `fly scale memory 2048`로 2GB로 올리세요.
+- **서버는 한 대로:** 스케줄러가 서버마다 하나씩 돌기 때문에 서버를 여러 대로 늘리지 마세요(`fly scale count 1`).
+- **PDF 올리기:** 대시보드에서 PDF를 파일당 60MB까지 올릴 수 있습니다.

@@ -63,7 +63,7 @@ def csrf_token():
 PUBLIC_ENDPOINTS = {
     "web.index", "web.paper_detail", "web.tech_index", "web.tech_detail",
     "web.file_card", "web.file_card_video", "web.file_tech_card", "web.file_tech_video", "web.file_figure",
-    "web.login", "web.logout", "static",
+    "web.login", "web.logout", "web.healthz", "static",
 }
 # Claude Code (with the Figma MCP server) sends edited cards with the API token.
 TOKEN_ENDPOINTS = {"web.api_card_edit_info", "web.api_card_put", "web.card_figma_html"}
@@ -187,6 +187,12 @@ def to_local(value, fmt="%Y-%m-%d %H:%M"):
     if value.tzinfo is None:
         value = value.replace(tzinfo=timezone.utc)
     return value.astimezone(config.TIMEZONE).strftime(fmt)
+
+
+@bp.route("/healthz")
+def healthz():
+    """For the host's health check (Fly.io): the app answers."""
+    return "ok", 200, {"Content-Type": "text/plain"}
 
 
 @bp.route("/login", methods=["GET", "POST"])
@@ -1038,9 +1044,7 @@ def _start(*args, **kwargs) -> bool:
     """Start a run here, or queue it for the worker (remote mode) and say so."""
     started = pipeline.run_in_background(*args, **kwargs)
     if started and jobs.remote():
-        flash("작업 서버(GitHub Actions)에 요청했습니다. 보통 1~3분 안에 시작되고, 진행 상황은 실행 콘솔에서 볼 수 있어요."
-              if config.GITHUB_DISPATCH_TOKEN else
-              "작업을 대기열에 넣었습니다. 작업 서버가 다음 정기 실행(매시간) 때 처리합니다.", "ok")
+        flash("작업 서버에 요청했습니다. 작업 서버가 다음에 돌 때 처리하고, 진행 상황은 실행 콘솔에서 볼 수 있어요.", "ok")
     return started
 
 

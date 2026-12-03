@@ -1,0 +1,45 @@
+# Fly.io: one always-on machine that serves the dashboard and runs the agent
+# on its own schedule. `fly launch --no-deploy` once (keep this file), then
+# `fly deploy`. See docs/DEPLOY.md.
+app = "star-wars-research"   # change to your app's name
+primary_region = "nrt"       # Tokyo; `fly platform regions` lists the others
+
+[build]
+
+[env]
+  PORT = "8080"
+  DISPLAY_TIMEZONE = "Asia/Seoul"
+  SCHEDULER_ENABLED = "1"
+  WORKER_MODE = "local"
+
+[deploy]
+  # tables and new columns, before the new version starts
+  release_command = "python -m paperagent initdb"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  # Keep the machine running: the scheduler and the runs live in it.
+  auto_stop_machines = "off"
+  auto_start_machines = true
+  min_machines_running = 1
+
+  [[http_service.checks]]
+    grace_period = "30s"
+    interval = "30s"
+    method = "GET"
+    path = "/healthz"
+    timeout = "10s"
+
+[[vm]]
+  # Chromium (card rendering) and PDF reading need room: 1 GB at least.
+  memory = "1gb"
+  cpu_kind = "shared"
+  cpus = 1
+
+# Without Supabase: keep the SQLite database and the card images on a volume
+# (`fly volumes create starwars_data --size 3 --region nrt`) and uncomment:
+# [mounts]
+#   source = "starwars_data"
+#   destination = "/data"
+# and add DATA_DIR = "/data" under [env].

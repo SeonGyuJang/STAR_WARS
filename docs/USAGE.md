@@ -1,12 +1,12 @@
 # 사용 설명서
 
-README에서 짧게 소개한 내용을 단계별로 자세히 적은 문서입니다. API 키 발급, 환경 변수, Heroku 첫 배포, 문제 해결은 [SETUP.md](SETUP.md)에 있습니다.
+README에서 짧게 소개한 내용을 단계별로 자세히 적은 문서입니다. API 키 발급, 환경 변수, 문제 해결은 [SETUP.md](SETUP.md)에, 서버에 올리는 방법은 [DEPLOY.md](DEPLOY.md)에 있습니다.
 
 - [1. 로컬에서 홈페이지 띄워 보기](#1-로컬에서-홈페이지-띄워-보기)
 - [2. 명령어](#2-명령어)
 - [3. 테스트](#3-테스트)
-- [4. Heroku 첫 배포](#4-heroku-첫-배포)
-- [5. Heroku에 변경 사항 올리기](#5-heroku에-변경-사항-올리기)
+- [4. Fly.io 첫 배포](#4-flyio-첫-배포)
+- [5. Fly.io에 변경 사항 올리기](#5-flyio에-변경-사항-올리기)
 
 ## 1. 로컬에서 홈페이지 띄워 보기
 
@@ -50,7 +50,7 @@ python -m venv .venv
 ### 3단계: 패키지와 브라우저 설치
 
 ```bash
-pip install -r requirements-worker.txt
+pip install -r requirements.txt
 python -m playwright install chromium     # 카드뉴스를 PNG로 찍는 브라우저 (한 번만)
 ```
 
@@ -110,7 +110,7 @@ python -m paperagent serve --host 127.0.0.1 --port 8000 --no-scheduler
 **관리자 판단 규칙**
 - **`ADMIN_PASSWORD`를 넣었을 때:** 오른쪽 위 **관리자 로그인**으로 로그인해야 설정 메뉴와 관리 기능이 보입니다.
 - **비워 두었을 때:** 이 컴퓨터(`127.0.0.1`)에서 접속한 경우에만 관리자로 봅니다. 그래서 로컬 테스트는 로그인 없이 할 수 있습니다.
-- **공개 서버(Heroku 등)에서 비워 두었을 때:** 아무도 관리자가 될 수 없으니, 반드시 `ADMIN_PASSWORD`를 설정하세요.
+- **공개 서버(Fly.io 등)에서 비워 두었을 때:** 아무도 관리자가 될 수 없으니, 반드시 `ADMIN_PASSWORD`를 설정하세요.
 
 ### 8단계: 실제 논문으로 해 보기 (API 키 필요)
 
@@ -131,20 +131,20 @@ rm -rf data                           # 로컬 DB와 이미지를 모두 지우�
 
 ## 2. 명령어
 
-모든 명령은 저장소 폴더에서 가상환경을 켠 상태로 실행합니다. Heroku에서는 앞에 `heroku run`을 붙입니다 (예: `heroku run python -m paperagent demo`).
+모든 명령은 저장소 폴더에서 가상환경을 켠 상태로 실행합니다. Fly.io 서버에서는 `fly ssh console -C "python -m paperagent demo"`처럼 실행합니다.
 
 | 명령 | 하는 일 | 언제 쓰나 |
 |---|---|---|
 | `python -m paperagent serve` | 대시보드 실행 (기본 `0.0.0.0:8000`, 자동 실행 타이머 포함) | 로컬에서 계속 돌릴 때 |
 | `python -m paperagent serve --host 127.0.0.1 --port 8000 --no-scheduler` | 타이머 없이 대시보드만 실행 | 화면만 확인할 때 |
 | `python -m paperagent run` | 수집 → 관련도 판단 → 정독·평가 → 카드뉴스 → 트렌드를 지금 1회 실행 | 바로 돌려 보고 싶을 때 |
-| `python -m paperagent run --if-due` | 설정한 간격이 지났을 때만 1회 실행 | Heroku Scheduler, cron |
+| `python -m paperagent run --if-due` | 설정한 간격이 지났을 때만 1회 실행 | 외부 스케줄러, cron |
 | `python -m paperagent review <arXiv ID 또는 링크>` | 특정 논문 한 편을 바로 리뷰 | 원하는 논문을 직접 넣을 때 |
 | `python -m paperagent cards <논문 번호>` | 저장된 리뷰로 카드뉴스만 다시 렌더링 (Claude 호출 없음) | 카드 디자인을 고친 뒤 |
 | `python -m paperagent trending` | 트렌드 패널만 갱신 (Claude 호출 없음, 외부 사이트 조회) | 트렌드 화면 확인 |
 | `python -m paperagent demo` | 가상 논문과 카드뉴스 넣기 (인터넷·API 키 필요 없음) | 화면 확인, 시연 |
 | `python -m paperagent demo --clear` | 데모 데이터 지우기 | 시연이 끝난 뒤 |
-| `python -m paperagent initdb` | DB 테이블 만들기·새 컬럼 추가 | Heroku 배포 때 자동 실행 |
+| `python -m paperagent initdb` | DB 테이블 만들기·새 컬럼 추가 | Fly.io 배포 때 자동 실행 (release_command) |
 | `python -m pytest tests` | 테스트 실행 | 수정한 뒤 |
 
 <details>
@@ -193,9 +193,9 @@ python -m pytest tests             # 약 15초, 34개
 - 새 컬럼 자동 추가
 
 <details>
-<summary><b>Heroku와 같은 Postgres로 테스트하기</b></summary>
+<summary><b>서버와 같은 Postgres로 테스트하기</b></summary>
 
-로컬에 Postgres가 있다면 Heroku와 같은 조건(Postgres + DB 이미지 저장)으로 전체 테스트를 돌릴 수 있습니다.
+로컬에 Postgres가 있다면 서버와 같은 조건(Postgres)으로 전체 테스트를 돌릴 수 있습니다.
 
 ```bash
 createdb starwars_test
@@ -213,15 +213,15 @@ DATABASE_URL=postgresql://localhost/starwars_test python -m paperagent serve --h
 
 ---
 
-## 4. Heroku 첫 배포
+## 4. Fly.io 첫 배포
 
-처음 한 번만 하는 과정입니다. 앱 만들기, 빌드팩, Postgres·Scheduler 애드온, 환경 변수, 스케줄러 등록까지 **[docs/SETUP.md 4장](SETUP.md#4-heroku-첫-배포)**에 순서대로 정리했습니다.
+처음 한 번만 하는 과정입니다. Supabase 준비, `fly launch`, 비밀값, 첫 배포까지 **[DEPLOY.md](DEPLOY.md)**에 순서대로 정리했습니다.
 
 ---
 
-## 5. Heroku에 변경 사항 올리기
+## 5. Fly.io에 변경 사항 올리기
 
-코드를 고친 뒤 운영 중인 Heroku 앱에 반영하는 순서입니다. 처음 배포가 끝나 있다고 가정합니다.
+코드를 고친 뒤 운영 중인 앱에 반영하는 순서입니다. 처음 배포가 끝나 있다고 가정합니다.
 
 ### ① 로컬에서 고치고 확인하기
 
@@ -233,86 +233,45 @@ python -m paperagent serve --host 127.0.0.1 --no-scheduler   # 화면 확인 후
 
 > [!TIP]
 > 카드뉴스 디자인(`paperagent/templates/cards/cards.html`)을 고쳤다면 `python -m paperagent demo`로 바로 결과를 볼 수 있습니다.
-> 결과 이미지는 `data/cards/<번호>/` 폴더에 생깁니다.
 
-### ② 변경 내용 커밋하기
+### ② 커밋하고 GitHub에 올리기
 
 ```bash
-git status                           # 바뀐 파일 확인
 git add -A                           # .env 와 data/ 는 .gitignore 때문에 올라가지 않습니다
 git commit -m "카드뉴스 표지 문구 수정"
+git push origin main
 ```
 
-### ③ GitHub에 올리기 (코드 보관용)
+### ③ 배포
 
 ```bash
-git push origin main                 # 지금 브랜치가 main 이 아니면 그 브랜치 이름으로
+fly deploy                           # Docker 이미지를 만들고, DB를 준비한 뒤(release_command) 새 버전으로 바꿉니다
 ```
 
-### ④ Heroku에 올리기 (실제 배포)
+배포하는 동안 서버가 잠깐 재시작됩니다. 그때 돌던 실행은 새 서버가 켜질 때 "중단"으로 정리되고, 읽던 논문은 대기열로 돌아가 다음 실행 때 다시 읽습니다.
+
+### ④ 확인
 
 ```bash
-heroku git:remote -a my-starwars     # 이 컴퓨터에서 처음 한 번만. heroku 원격 저장소 연결
-git push heroku main                 # main 브랜치를 배포
+fly status                           # 서버가 started 인지
+fly logs                             # 실시간 로그 (scheduler started, 실행 로그)
+fly open                             # 브라우저로 열기
 ```
 
-> [!IMPORTANT]
-> Heroku는 자기 쪽 `main` 브랜치에 들어온 코드만 배포합니다. 다른 브랜치에서 작업했다면 `로컬브랜치:main` 형태로 보내세요.
-> ```bash
-> git push heroku claude/blissful-heisenberg-ybixq0:main
-> ```
-
-### ⑤ 배포 로그 확인
-
-`git push heroku` 출력에서 다음 순서가 보이면 정상입니다.
-
-| 순서 | 출력 | 뜻 |
-|:-:|---|---|
-| 1 | `Building on the Heroku-24 stack` · `Installing requirements with pip` | 빌드 (`requirements.txt`가 바뀌었으면 새 패키지도 설치) |
-| 2 | `Running release command...` · `database ready` | `python -m paperagent initdb` 실행. 새 테이블과 새 컬럼이 자동으로 추가됨 |
-| 3 | `Released v12` · `deployed to Heroku` | 새 버전 배포 완료. 웹 dyno가 자동으로 재시작됨 |
-
-### ⑥ 동작 확인
+### ⑤ 설정값만 바꿀 때 (코드 수정 없음)
 
 ```bash
-heroku ps                            # web.1: up 이면 정상
-heroku logs --tail                   # 실시간 로그 (Ctrl+C로 종료)
-heroku open                          # 브라우저로 열어서 화면 확인
+fly secrets set ADMIN_PASSWORD=새비밀번호     # 비밀값: 넣으면 서버가 자동으로 재시작됩니다
+fly secrets list
 ```
 
-수정한 기능을 바로 확인하고 싶다면 아래 명령을 씁니다.
+공개해도 되는 값(`DISPLAY_TIMEZONE` 등)은 `fly.toml`의 `[env]`에서 바꾸고 `fly deploy` 합니다. 실행 간격·키워드·저널은 대시보드 **설정**에서 바꾸면 됩니다.
+
+### ⑥ 문제가 생기면 되돌리기
 
 ```bash
-heroku run python -m paperagent cards 12                                # 카드 디자인만 고친 경우
-heroku run:detached --size=standard-2x python -m paperagent run         # 전체 실행을 지금 한 번
+fly releases --image                 # 지난 배포 목록과 이미지 이름
+fly deploy --image <이전 이미지 이름>   # 그 버전으로 되돌리기
 ```
 
-### ⑦ 설정값만 바꿀 때 (코드 수정 없음)
-
-```bash
-heroku config:set JUDGE_EFFORT=medium        # 값 추가·변경 → 앱이 자동 재시작
-heroku config:unset JUDGE_EFFORT             # 값 삭제 (기본값으로)
-heroku config                                # 현재 값 확인
-```
-
-실행 간격, 정독 수, 최소 관련도, 키워드, 저널은 재배포 없이 **대시보드 설정 페이지**에서 바꾸면 됩니다.
-
-### ⑧ 문제가 생기면 되돌리기
-
-```bash
-heroku releases                      # 배포 기록 (v11, v12 ...)
-heroku rollback v11                  # 바로 전 버전으로 되돌리기
-```
-
-롤백은 코드만 되돌립니다. DB 데이터는 그대로입니다. 고친 뒤에는 ②~④를 다시 하면 됩니다.
-
-<details>
-<summary><b>GitHub에 push하면 자동으로 배포되게 하기 (선택)</b></summary>
-
-1. Heroku 대시보드 → 앱 → **Deploy** 탭
-2. **Deployment method**에서 **GitHub**을 선택하고 저장소를 연결합니다
-3. **Automatic deploys**에서 배포할 브랜치(예: `main`)를 고르고 **Enable Automatic Deploys**를 누릅니다
-
-이후에는 ③ `git push origin main`만 하면 Heroku가 자동으로 ④~⑤를 진행합니다.
-
-</details>
+서버 안에서 직접 확인할 때는 `fly ssh console`로 들어가 `python -m paperagent run`처럼 명령을 실행할 수 있습니다.

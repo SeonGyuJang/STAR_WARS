@@ -24,7 +24,7 @@ Python 3.10 이상이 필요합니다. API 키가 없어도 데모 데이터로 
 ```bash
 git clone https://github.com/SeonGyuJang/STAR_WARS.git && cd STAR_WARS
 python3 -m venv .venv && source .venv/bin/activate
-pip install -r requirements-worker.txt
+pip install -r requirements.txt
 python -m playwright install chromium
 cp .env.example .env
 python -m paperagent demo

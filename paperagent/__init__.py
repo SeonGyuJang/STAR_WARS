@@ -12,9 +12,17 @@ def create_app(start_scheduler: bool = True):
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     db.init_db()
-    db.mark_stale_runs()
+    from . import jobs
+
+    # On Fly.io one machine runs everything, so a run still marked as running
+    # was cut off by a restart or deploy: free it now instead of in 3 hours.
+    db.mark_stale_runs(max_age_hours=0 if config.ON_FLY and not jobs.remote() else 3)
 
     app = Flask(__name__)
+    if config.ON_FLY:  # behind Fly's proxy: links use https and the public host name
+        from werkzeug.middleware.proxy_fix import ProxyFix
+
+        app.wsgi_app = ProxyFix(app.wsgi_app, x_for=0, x_proto=1, x_host=1)
     app.config["SECRET_KEY"] = config.SECRET_KEY
     app.config["MAX_CONTENT_LENGTH"] = 200 * 1024 * 1024  # PDF uploads (60MB each)
     app.register_blueprint(web.bp)

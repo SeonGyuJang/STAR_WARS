@@ -1,0 +1,11 @@
+.git
+.venv
+data
+tests
+docs
+.claude
+.pytest_cache
+**/__pycache__
+*.pyc
+.env
+README_PROJECT1.md

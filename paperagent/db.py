@@ -722,10 +722,12 @@ def mark_stale_runs(max_age_hours: float = 3):
     """Runs and papers left in progress by a process that died. Only touches old
     ones, so a run happening in another dyno right now is left alone."""
     cutoff = ago_iso(hours=max_age_hours)
+    old_run = runs.c.started_at < cutoff if max_age_hours > 0 else True  # 0: every run left running
+    old_read = papers.c.updated_at < cutoff if max_age_hours > 0 else True
     with engine().begin() as conn:
-        conn.execute(update(runs).where(runs.c.status == "running", runs.c.started_at < cutoff)
+        conn.execute(update(runs).where(runs.c.status == "running", old_run)
                      .values(status="aborted", finished_at=now_iso()))
-        conn.execute(update(papers).where(papers.c.status == "reading", papers.c.updated_at < cutoff)
+        conn.execute(update(papers).where(papers.c.status == "reading", old_read)
                      .values(status="screened"))
 
 

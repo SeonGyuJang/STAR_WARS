@@ -1,11 +1,12 @@
 """Work the dashboard asks for, when runs happen on a separate worker.
 
-On a serverless host (Vercel) a request cannot keep running after it answers,
-so the dashboard only writes a job (jobs table) and asks GitHub to start the
-worker workflow (.github/workflows/worker.yml, workflow_dispatch). The worker
-(`python -m paperagent worker`) takes the jobs in order, then does the
-scheduled run if one is due. The workflow also runs every hour, so queued work
-is done even without a dispatch token.
+Normally (WORKER_MODE=local, e.g. one Fly.io machine) runs happen in the
+server's own threads and this module is not used. With WORKER_MODE=remote -
+a host that cannot keep work running after a request, such as a serverless
+platform - the dashboard only writes a job (jobs table); a separate worker
+(`python -m paperagent worker`, run on a schedule) takes the jobs in order,
+then does the scheduled run if one is due. If GITHUB_DISPATCH_TOKEN is set,
+dispatch() also starts a GitHub Actions workflow of that name right away.
 
 Jobs:
   run       pipeline.run(**params)            (지금 실행, 지금 읽기, 테크 만들기, 다시 읽기)

@@ -195,7 +195,7 @@ API 키가 없어도 데모 데이터로 모든 화면을 둘러볼 수 있습�
 ```bash
 git clone https://github.com/SeonGyuJang/STAR_WARS.git && cd STAR_WARS
 python3 -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\Activate.ps1
-pip install -r requirements-worker.txt
+pip install -r requirements.txt
 python -m playwright install chromium
 cp .env.example .env
 
@@ -213,7 +213,7 @@ python -m paperagent serve --host 127.0.0.1 --port 8000 --no-scheduler
 
 논문 하나만 먼저 시험해 보고 싶다면 설정의 **바로 리뷰** 칸에 arXiv 링크를 넣거나 `python -m paperagent review 1706.03762`를 실행하세요.
 
-> 누구나 볼 수 있게 공개하는 방법(Vercel + Supabase + GitHub Actions 작업 서버)은 [공개하기](docs/DEPLOY.md)에, 환경 변수와 명령어 전체는 [처음 설정](docs/SETUP.md)과 [사용 설명서](docs/USAGE.md)에 정리했습니다.
+> 누구나 볼 수 있게 공개하는 방법(Fly.io 서버 한 대 + Supabase)은 [공개하기](docs/DEPLOY.md)에, 환경 변수와 명령어 전체는 [처음 설정](docs/SETUP.md)과 [사용 설명서](docs/USAGE.md)에 정리했습니다.
 
 ---
 
