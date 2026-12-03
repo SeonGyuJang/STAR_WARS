@@ -1,7 +1,7 @@
 # Fly.io: one always-on machine that serves the dashboard and runs the agent
 # on its own schedule. `fly launch --no-deploy` once (keep this file), then
 # `fly deploy`. See docs/DEPLOY.md.
-app = "star-wars-research"   # change to your app's name
+app = "kus-star-wars"   # change to your app's name
 primary_region = "nrt"       # Tokyo; `fly platform regions` lists the others
 
 [build]
