@@ -69,7 +69,19 @@ def _sb_put(key, data, content_type):
         if attempt == 0 and r.status_code in (400, 404) and "bucket" in r.text.lower():
             _sb_ensure_bucket()  # first upload ever: make the private bucket
             continue
-        r.raise_for_status()
+        _sb_fail(r, f"saving {key}")
+
+
+class StorageError(RuntimeError):
+    """Supabase Storage refused: the message says what to check."""
+
+
+def _sb_fail(r, doing):
+    hint = {401: "SUPABASE_SERVICE_ROLE_KEY가 맞는지 확인하세요 (anon 키가 아니라 service_role 키).",
+            403: "SUPABASE_SERVICE_ROLE_KEY가 맞는지 확인하세요 (anon 키가 아니라 service_role 키).",
+            404: f"SUPABASE_URL이 https://<프로젝트>.supabase.co 형태인지 확인하세요 (지금: {config.SUPABASE_URL})."}
+    detail = (r.text or "")[:200].replace("\n", " ")
+    raise StorageError(f"Supabase Storage {r.status_code} while {doing}: {detail} {hint.get(r.status_code, '')}".strip())
 
 
 def _sb_get(key):

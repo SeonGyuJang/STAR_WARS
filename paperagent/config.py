@@ -84,7 +84,21 @@ def masked_database_url() -> str:
 # Defaults to "db" whenever a Postgres DATABASE_URL is set, because the dyno
 # filesystem does not survive restarts.
 # Supabase Storage (a private bucket) for card images, clips and figures.
-SUPABASE_URL = os.environ.get("SUPABASE_URL", "").rstrip("/")
+def _supabase_url(raw: str) -> str:
+    """The project address (https://<ref>.supabase.co) whatever was pasted: the
+    REST URL (.../rest/v1), the storage URL (.../storage/v1) or a bare host."""
+    from urllib.parse import urlparse
+
+    raw = (raw or "").strip().strip("'\"")
+    if not raw:
+        return ""
+    if "://" not in raw:
+        raw = "https://" + raw
+    u = urlparse(raw)
+    return f"{u.scheme}://{u.netloc}" if u.netloc else ""
+
+
+SUPABASE_URL = _supabase_url(os.environ.get("SUPABASE_URL", ""))
 SUPABASE_SERVICE_ROLE_KEY = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "")
 SUPABASE_BUCKET = os.environ.get("SUPABASE_BUCKET", "starwars")
 STORAGE_BACKEND = os.environ.get("STORAGE_BACKEND") or (

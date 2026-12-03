@@ -262,3 +262,23 @@ def test_initdb_says_what_is_wrong_without_the_password(monkeypatch, capsys):
     err = capsys.readouterr().err
     assert stop.value.code == 1 and "Cannot connect to the database" in err and "db.example.invalid" in err
     assert "s3cret" not in err and "****" in err
+
+
+def test_supabase_url_is_the_project_address_whatever_was_pasted(monkeypatch):
+    """A live review failed with 404 because SUPABASE_URL was the REST URL (.../rest/v1/)."""
+    for raw in ("https://yqvk.supabase.co/rest/v1/", "https://yqvk.supabase.co", "yqvk.supabase.co",
+                "https://yqvk.supabase.co/storage/v1", " 'https://yqvk.supabase.co/' "):
+        assert config._supabase_url(raw) == "https://yqvk.supabase.co", raw
+    assert config._supabase_url("") == ""
+    monkeypatch.setattr(config, "SUPABASE_URL", config._supabase_url("https://yqvk.supabase.co/rest/v1/"))
+    assert storage._sb_object("figures/188/fig1.png") == "https://yqvk.supabase.co/storage/v1/object/starwars/figures/188/fig1.png"
+
+
+def test_supabase_errors_say_what_to_check(monkeypatch):
+    monkeypatch.setattr(config, "STORAGE_BACKEND", "supabase")
+    monkeypatch.setattr(config, "SUPABASE_URL", "https://yqvk.supabase.co")
+    refused = mock.Mock(post=lambda *a, **k: mock.Mock(ok=False, status_code=403, text='{"message":"invalid signature"}'))
+    monkeypatch.setattr(storage, "_sb", lambda: refused)
+    with pytest.raises(storage.StorageError, match="service_role") as err:
+        storage.put("figures/1/fig1.png", b"x", "image/png")
+    assert "403" in str(err.value) and "invalid signature" in str(err.value)

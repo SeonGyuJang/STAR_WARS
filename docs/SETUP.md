@@ -166,6 +166,7 @@ WRITER_MODEL=claude-haiku-5-5  # 한국어 문장이 약간 단조로워질 수 
 | (Fly.io) 12시간이 지났는데 실행이 안 됨 | 서버가 꺼져 있지 않은지 `fly status`로 확인하세요(`fly.toml`의 `auto_stop_machines = "off"`). `fly logs`에 `scheduler started`가 있어야 합니다. |
 | (Fly.io) 배포 후 접속이 안 됨 | `fly logs`에서 원인을 보세요. 대부분 `DATABASE_URL` 같은 비밀값 누락입니다. |
 | `release_command failed` · `Cannot connect to the database` | 배포 때 DB에 연결하지 못했습니다. 메시지에 비밀번호를 가린 `DATABASE_URL`이 나오니 호스트와 포트를 확인하고, `fly secrets set DATABASE_URL='...'`로 다시 넣은 뒤 `fly deploy` 하세요. 비밀번호의 `[ ]` 괄호와 특수문자는 앱이 알아서 고쳐 읽습니다. |
+| `Supabase Storage 401/403/404` · `404 Client Error ... supabase.co/...` | 카드 이미지·그림을 Supabase에 저장하지 못했습니다. 401/403이면 `SUPABASE_SERVICE_ROLE_KEY`가 anon 키가 아닌 service_role 키인지, 404면 `SUPABASE_URL`이 프로젝트 주소(`https://<프로젝트>.supabase.co`)인지 확인하세요. `/rest/v1` 같은 뒷부분이 붙어 있어도 앱이 알아서 잘라 씁니다. |
 | 대시보드 상단에 "논문 읽는 중"이 계속 떠 있음 | "논문 읽는 중"을 눌러 실행 콘솔을 열면 어느 단계에서 멈췄는지 로그로 볼 수 있습니다. 관리자는 콘솔이나 대기열의 **강제 종료**로 바로 멈출 수 있고, 읽던 논문은 대기열로 돌아갑니다. 응답 없이 3분 이상 멈춘 Claude 요청은 자동으로 끊고 다시 시도합니다. 프로세스가 아예 꺼진 경우는 3시간 뒤 자동으로 정리됩니다. |
 | 트렌드 패널이 비어 있음 | 관리자로 트렌드 페이지의 **지금 새로고침**을 누르세요 (API 키 불필요). "리뷰한 논문의 인용 변화"는 이틀 이상 기록이 쌓여야 보입니다. |
 | 설정 메뉴가 안 보임 | 관리자만 보입니다. `ADMIN_PASSWORD`를 설정하고 **관리자 로그인**을 하세요. |
