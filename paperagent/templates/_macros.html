@@ -12,7 +12,7 @@
 </select>
 {% endmacro %}
 {# the card news of a post: carousel (a video slide plays in place), downloads, caption #}
-{% macro cards_panel(slides, zip_url, caption, rerender_url=None, theme='paper', rendering=False) %}
+{% macro cards_panel(slides, zip_url, caption, rerender_url=None, theme='paper', rendering=False, editor=None) %}
 <section class="card cards-panel {{ theme }}" id="cards">
   {% if rendering %}<p class="rendering" data-reload="12"><span class="spin" aria-hidden="true"></span>카드뉴스를 다시 만드는 중입니다. 끝나면 자동으로 새로고침됩니다.</p>{% endif %}
   <div class="score-top"><h3>카드뉴스 {% if slides %}<span class="count">{{ slides | length }}장{% if slides | selectattr('mp4') | list %} · 영상 포함{% endif %}</span>{% endif %}</h3>
@@ -33,8 +33,10 @@
   {% endif %}
   <div class="row-actions">
     {% if caption %}<button class="btn sm" data-copy="#caption">캡션 복사</button>{% endif %}
-    {% if is_admin and rerender_url %}<form method="post" action="{{ rerender_url }}"><input type="hidden" name="_csrf" value="{{ csrf_token() }}"><button class="btn ghost sm">카드 다시 만들기</button></form>{% endif %}
+    {% if is_admin and rerender_url %}<form method="post" action="{{ rerender_url }}"
+      {% if editor and editor.edits.replaced %}data-confirm="직접 고친 카드 {{ editor.edits.replaced | length }}장이 새로 만든 카드로 바뀝니다. 진행할까요?"{% endif %}><input type="hidden" name="_csrf" value="{{ csrf_token() }}"><button class="btn ghost sm">카드 다시 만들기</button></form>{% endif %}
   </div>
+  {% if editor %}{{ card_editor(editor, slides | length) }}{% endif %}
 </section>
 {% endmacro %}
 {# a tech post's source: neutral GitHub-style label with the source's own small mark #}
@@ -46,3 +48,29 @@
   {% for d, label in [(1, '오늘'), (3, '3일'), (7, '일주일'), (14, '2주'), (30, '한 달')] %}{% if d != settings.tech_lookback_days %}<option value="{{ d }}">{{ label }}</option>{% endif %}{% endfor %}
 </select>
 {%- endmacro %}
+
+{# admin: edit the cards in Figma (or upload edited images) and bring them back #}
+{% macro card_editor(e, total) %}
+{% set ed = e.edits %}
+<details class="card-editor" {{ 'open' if ed.replaced }}>
+  <summary>카드 직접 편집 <span class="small muted">Figma · 이미지 올리기</span></summary>
+  {% if ed.replaced %}<p class="edited">직접 고친 카드: <b>{{ ed.replaced | join(', ') }}번</b> <span class="small muted">({{ {'figma': 'Figma에서 가져옴', 'upload': '이미지 올림', 'api': 'Claude Code가 보냄'}.get(ed.source, ed.source) }})</span></p>{% endif %}
+  <ol class="edit-steps">
+    <li><b>Figma로 보내기</b><span>Claude Code에서 <code>/card-news-figma {{ e.kind }} {{ e.id }}</code>을 실행하면 카드 {{ total }}장이 Figma 프레임(card_01 …)으로 만들어집니다.
+      {% if e.has_figma_html %}<a href="{{ url_for('web.card_figma_html', kind=e.kind, item_id=e.id, dl=1) }}">Figma용 HTML 받기</a>{% else %}<em>이 카드는 Figma용 사본이 없어 <b>카드 다시 만들기</b>를 한 번 해야 합니다.</em>{% endif %}</span></li>
+    <li><b>Figma에서 편집</b><span>글자, 그림, 배치를 자유롭게 고치세요. 프레임 이름(card_01, card_02 …)만 그대로 두면 됩니다.{% if ed.figma_url %} <a href="{{ ed.figma_url }}" target="_blank" rel="noopener">Figma 파일 열기</a>{% endif %}</span></li>
+    <li><b>가져오기</b><span>
+      <form method="post" action="{{ url_for('web.card_figma_import', kind=e.kind, item_id=e.id) }}" class="row-form">{{ csrf() }}
+        <input name="figma_url" placeholder="https://www.figma.com/design/…" value="{{ ed.figma_url or '' }}" required aria-label="Figma 파일 주소">
+        <button class="btn sm" {{ 'disabled' if not e.figma_token }}>Figma에서 가져오기</button></form>
+      {% if not e.figma_token %}<em class="small">서버에 <code>FIGMA_TOKEN</code>을 넣으면 쓸 수 있어요. 대신 아래에서 이미지를 올려도 됩니다.</em>{% endif %}</span></li>
+  </ol>
+  <form method="post" action="{{ url_for('web.card_upload', kind=e.kind, item_id=e.id) }}" enctype="multipart/form-data" class="upload-cards">{{ csrf() }}
+    <label class="small">편집한 이미지 올리기 <span class="muted">(파일 이름에 번호: card_03.png, 여러 장 가능)</span>
+      <input type="file" name="images" accept="image/png,image/jpeg" multiple required></label>
+    <select name="number" aria-label="한 장만 올릴 때 카드 번호"><option value="">번호는 파일 이름대로</option>{% for n in range(1, total + 1) %}<option value="{{ n }}">{{ n }}번 카드로</option>{% endfor %}</select>
+    <button class="btn ghost sm">올리기</button>
+  </form>
+  {% if ed.replaced %}<form method="post" action="{{ url_for('web.card_restore', kind=e.kind, item_id=e.id) }}" data-confirm="직접 고친 카드를 모두 원래 카드로 되돌릴까요?">{{ csrf() }}<button class="btn ghost sm">원래 카드로 되돌리기</button></form>{% endif %}
+</details>
+{% endmacro %}

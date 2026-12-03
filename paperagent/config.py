@@ -129,6 +129,11 @@ BRAND_ACRONYM = [
 CHROMIUM_EXECUTABLE = os.environ.get("CHROMIUM_EXECUTABLE", "")
 # Optional: raises the GitHub API limit used as the GitHub Trending fallback
 GITHUB_TOKEN = os.environ.get("GITHUB_TOKEN", "")
+
+# Card editing: a Figma personal access token (file_content:read) to import edited
+# frames, and a token for Claude Code to send edited cards through /api/admin/...
+FIGMA_TOKEN = os.environ.get("FIGMA_TOKEN", "")
+ADMIN_API_TOKEN = os.environ.get("ADMIN_API_TOKEN", "")
 # Reading skills (paperagent/skills): the rules every paper and tech stage follows. 0 turns them off.
 SKILLS_ENABLED = os.environ.get("SKILLS_ENABLED", "1").lower() not in ("0", "false", "no", "off")
 

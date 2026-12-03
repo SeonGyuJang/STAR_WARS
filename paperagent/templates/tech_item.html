@@ -74,7 +74,7 @@
       <ul>{% for x in r._read or [] %}<li><span>{{ x.label }}</span><b>{{ '{:,}'.format(x.chars) }}자</b></li>{% endfor %}
         {% for x in r._unread or [] %}<li class="bad"><span>{{ x.label }}</span><b>못 읽음 · {{ x.why }}</b></li>{% endfor %}</ul>
     </section>{% endif %}
-    {{ cards_panel(slides, url_for('web.file_tech_zip', item_id=t.id), caption, url_for('web.tech_rerender', item_id=t.id), 'tech', rendering) }}
+    {{ cards_panel(slides, url_for('web.file_tech_zip', item_id=t.id), caption, url_for('web.tech_rerender', item_id=t.id), 'tech', rendering, editor) }}
   </aside>
 </div>
 {% endif %}

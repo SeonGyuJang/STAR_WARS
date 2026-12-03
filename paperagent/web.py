@@ -3,6 +3,7 @@ import hmac
 import io
 import re
 import secrets
+import logging
 import threading
 from datetime import date, datetime, timedelta, timezone
 from functools import wraps
@@ -10,10 +11,13 @@ from functools import wraps
 from flask import (Blueprint, abort, flash, jsonify, redirect, render_template, request, send_file, session,
                    url_for)
 
-from . import agent, cardnews, config, db, pdfs, pipeline, scheduler, storage, technews, skills
+from . import agent, cardedit, cardnews, config, db, pdfs, pipeline, scheduler, skills, storage, technews
 from .collectors import arxiv as arxiv_collector
+from .collectors import short_error
 from .collectors import tech as tech_sources
 from .collectors import venues
+
+log = logging.getLogger(__name__)
 
 bp = Blueprint("web", __name__)
 
@@ -61,11 +65,20 @@ PUBLIC_ENDPOINTS = {
     "web.file_card", "web.file_card_video", "web.file_tech_card", "web.file_tech_video", "web.file_figure",
     "web.login", "web.logout", "static",
 }
+# Claude Code (with the Figma MCP server) sends edited cards with the API token.
+TOKEN_ENDPOINTS = {"web.api_card_edit_info", "web.api_card_put", "web.card_figma_html"}
+
+
+def api_token_ok() -> bool:
+    got = request.headers.get("Authorization", "")
+    return bool(config.ADMIN_API_TOKEN) and got.startswith("Bearer ") and hmac.compare_digest(got[7:], config.ADMIN_API_TOKEN)
 
 
 @bp.before_app_request
 def visitors_see_write_ups_only():
     if request.endpoint in PUBLIC_ENDPOINTS or request.endpoint is None or is_admin():
+        return None
+    if request.endpoint in TOKEN_ENDPOINTS and api_token_ok():
         return None
     if request.path.startswith("/api/"):
         abort(403)
@@ -239,12 +252,14 @@ def paper_detail(paper_id):
         caption = cardnews.build_caption(p, p["review"])
     figures = [f for f in (p.get("review") or {}).get("_figures", []) if f.get("key")]
     return render_template("paper.html", p=p, r=p.get("review") or {}, caption=caption, figures=figures,
-                           share_url=request.url, slides=_slides("paper", p), rendering=_render_state(("paper", paper_id)))
+                           share_url=request.url, slides=_slides("paper", p), rendering=_render_state(("paper", paper_id)),
+                           editor=_card_editor("paper", p) if is_admin() and p.get("card_paths") else None)
 
 
 def _slides(kind, item):
     """[{png, mp4, n}] for the card carousel (mp4 for the video slide)."""
     videos = item.get("card_videos") or {}
+    version = cardedit.edits(item).get("at")  # edited cards get new URLs (the images are cached for a day)
     out = []
     for n in range(1, len(item.get("card_paths") or []) + 1):
         if kind == "paper":
@@ -253,8 +268,16 @@ def _slides(kind, item):
         else:
             png = url_for("web.file_tech_card", item_id=item["id"], n=n)
             mp4 = url_for("web.file_tech_video", item_id=item["id"], n=n) if str(n) in videos else None
-        out.append({"n": n, "png": png, "mp4": mp4})
+        out.append({"n": n, "png": f"{png}?v={version}" if version else png, "mp4": mp4})
     return out
+
+
+def _card_editor(kind, item):
+    """What the admin's card-editing block needs."""
+    pre = cardedit.prefix(kind, item["id"])
+    return {"kind": kind, "id": item["id"], "edits": cardedit.edits(item),
+            "has_figma_html": storage.exists(pre + "figma.html"), "figma_token": bool(config.FIGMA_TOKEN),
+            "api_token": bool(config.ADMIN_API_TOKEN)}
 
 
 # --- TECH posts -----------------------------------------------------------------
@@ -290,6 +313,7 @@ def tech_detail(item_id):
     r = t.get("review") or {}
     caption = technews.build_caption(t, r) if t["status"] == "done" and r.get("caption") else None
     return render_template("tech_item.html", t=t, r=r, caption=caption, slides=_slides("tech", t), share_url=request.url,
+                           editor=_card_editor("tech", t) if is_admin() and t.get("card_paths") else None,
                            rendering=_render_state(("tech", item_id)),
                            tiles=cardnews.tech_tiles(t), source=tech_sources.SOURCES.get(t["source"], {}))
 
@@ -549,6 +573,108 @@ def file_cards_zip(paper_id):
     data = cardnews.zip_cards(f"cards/{paper_id}/", p["card_paths"], p.get("card_videos"))
     return send_file(io.BytesIO(data), mimetype="application/zip", as_attachment=True,
                      download_name=f"cardnews-{cardnews.slug(p['title'])}.zip")
+
+
+# --- card editing (admin) ----------------------------------------------------------
+
+def _card_back(kind, item_id):
+    return redirect((url_for("web.paper_detail", paper_id=item_id) if kind == "paper"
+                     else url_for("web.tech_detail", item_id=item_id)) + "#cards")
+
+
+def _kind_or_404(kind):
+    if kind not in ("paper", "tech"):
+        abort(404)
+
+
+@bp.route("/admin/cards/<kind>/<int:item_id>/figma.html")
+def card_figma_html(kind, item_id):
+    """The laid-out cards as one static HTML file, for the Figma MCP server (html_to_figma)."""
+    _kind_or_404(kind)
+    data = cardedit.figma_html(kind, item_id)
+    if data is None:
+        abort(404, "No Figma copy of these cards yet: make the cards again once.")
+    return send_file(io.BytesIO(data), mimetype="text/html", as_attachment=request.args.get("dl") == "1",
+                     download_name=f"{kind}{item_id}-cards-figma.html", max_age=0)
+
+
+@bp.route("/admin/cards/<kind>/<int:item_id>/upload", methods=["POST"])
+@admin_required
+def card_upload(kind, item_id):
+    """Edited card images from the dashboard: file names give the card numbers (card_03.png), or one file and a number."""
+    _kind_or_404(kind)
+    files = [f for f in request.files.getlist("images") if f and f.filename]
+    try:
+        if not files:
+            raise cardedit.EditError("올릴 이미지를 골라 주세요.")
+        total = len(cardedit.get_item(kind, item_id)["card_paths"])
+        number = request.form.get("number", type=int)
+        if number and len(files) == 1:
+            images = {number: files[0].read()}
+        else:
+            found = cardedit.numbers_from_names([f.filename for f in files], total)
+            if len(found) != len(files):
+                raise cardedit.EditError("파일 이름에 카드 번호를 넣어 주세요 (예: card_03.png). 한 장만 올릴 때는 번호를 고를 수 있어요.")
+            images = {found[i]: f.read() for i, f in enumerate(files)}
+        done = cardedit.replace(kind, item_id, images, source="upload")
+        flash(f"카드 {', '.join(map(str, done))}번을 올린 이미지로 바꿨습니다.", "ok")
+    except cardedit.EditError as exc:
+        flash(str(exc), "error")
+    return _card_back(kind, item_id)
+
+
+@bp.route("/admin/cards/<kind>/<int:item_id>/figma-import", methods=["POST"])
+@admin_required
+def card_figma_import(kind, item_id):
+    _kind_or_404(kind)
+    try:
+        done = cardedit.import_figma(kind, item_id, request.form.get("figma_url", "").strip())
+        flash(f"Figma에서 카드 {', '.join(map(str, done))}번을 가져왔습니다.", "ok")
+    except cardedit.EditError as exc:
+        flash(str(exc), "error")
+    except Exception as exc:
+        log.warning("Figma import failed: %s", exc)
+        flash(f"Figma에서 가져오지 못했습니다: {short_error(exc)}", "error")
+    return _card_back(kind, item_id)
+
+
+@bp.route("/admin/cards/<kind>/<int:item_id>/restore", methods=["POST"])
+@admin_required
+def card_restore(kind, item_id):
+    _kind_or_404(kind)
+    try:
+        n = cardedit.restore(kind, item_id)
+        flash(f"카드 {n}장을 원래대로 되돌렸습니다.", "ok")
+    except cardedit.EditError as exc:
+        flash(str(exc), "error")
+    return _card_back(kind, item_id)
+
+
+@bp.route("/api/admin/cards/<kind>/<int:item_id>")
+def api_card_edit_info(kind, item_id):
+    """For Claude Code: the post, its card count and where to get the Figma HTML."""
+    _kind_or_404(kind)
+    try:
+        item = cardedit.get_item(kind, item_id)
+    except cardedit.EditError as exc:
+        return jsonify({"error": str(exc)}), 404
+    title = (item.get("review") or {}).get("title_ko") or item.get("title")
+    return jsonify({"kind": kind, "id": item_id, "title": title, "cards": len(item["card_paths"]),
+                    "figma_html": url_for("web.card_figma_html", kind=kind, item_id=item_id, _external=True)
+                    if cardedit.figma_html(kind, item_id) is not None else None,
+                    "card_size": list(cardedit.CARD_SIZE), "edits": cardedit.edits(item)})
+
+
+@bp.route("/api/admin/cards/<kind>/<int:item_id>/<int:n>", methods=["PUT"])
+def api_card_put(kind, item_id, n):
+    """For Claude Code: replace card n with the PNG/JPG in the request body (?figma_url= to remember the file)."""
+    _kind_or_404(kind)
+    try:
+        done = cardedit.replace(kind, item_id, {n: request.get_data()}, source="api",
+                                figma_url=request.args.get("figma_url") or None)
+    except cardedit.EditError as exc:
+        return jsonify({"error": str(exc)}), 400
+    return jsonify({"replaced": done})
 
 
 @bp.route("/files/figure/<int:paper_id>/<name>")

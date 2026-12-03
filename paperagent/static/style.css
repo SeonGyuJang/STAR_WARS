@@ -718,3 +718,19 @@ body.lb-open { overflow: hidden; }
 .skills-box ul { list-style: none; margin: 10px 0 0; padding: 0; font-size: 13px; }
 .skills-box li { display: flex; justify-content: space-between; gap: 12px; padding: 6px 0; border-top: 1px solid var(--line); }
 .skills-box li span { color: var(--mute); }
+
+/* admin: card editing */
+.card-editor { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); font-size: 13px; }
+.card-editor summary { cursor: pointer; font-weight: 600; list-style: none; display: flex; gap: 8px; align-items: baseline; }
+.card-editor summary::-webkit-details-marker { display: none; }
+.card-editor summary::before { content: "▸"; color: var(--mute); }
+.card-editor[open] summary::before { content: "▾"; }
+.card-editor .edited { margin: 10px 0 0; }
+.edit-steps { margin: 12px 0; padding-left: 18px; display: grid; gap: 10px; }
+.edit-steps li b { display: block; margin-bottom: 2px; }
+.edit-steps li span { color: var(--body); line-height: 1.6; }
+.edit-steps code { font-size: 12px; }
+.edit-steps .row-form { display: flex; gap: 6px; margin: 6px 0 4px; }
+.edit-steps .row-form input { flex: 1; min-width: 0; }
+.upload-cards { display: grid; gap: 8px; margin: 10px 0; }
+.upload-cards input[type=file] { display: block; margin-top: 4px; font-size: 12px; }

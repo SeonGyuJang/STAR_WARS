@@ -280,7 +280,7 @@ def _spent(exc, say):
 def rerender_cards(paper_id: int):
     paper = db.get_paper(paper_id)
     keys, videos = cardnews.render_and_store(paper, paper["review"])
-    db.update_paper(paper_id, card_paths=keys, card_videos=videos)
+    db.update_paper(paper_id, card_paths=keys, card_videos=videos, review=cardnews.drop_edits(paper["review"]))
     return keys
 
 
