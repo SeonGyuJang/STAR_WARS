@@ -14,17 +14,20 @@ frames the admin can edit, and sends the edited frames back so the site shows th
 - The Figma MCP server must be connected (`.mcp.json` in this repository adds the remote
   server `https://mcp.figma.com/mcp`; run `/mcp` and sign in to Figma the first time).
   Writing outside your drafts needs a Figma Full seat.
-- Two environment variables in the shell where Claude Code runs:
-  - `STARWARS_URL` - the dashboard, e.g. `http://127.0.0.1:8000` or the Vercel URL
-  - `STARWARS_ADMIN_TOKEN` - the same value as the server's `ADMIN_API_TOKEN`
-  If either is missing, stop and tell the admin how to set it. Never print the token.
+- The dashboard address and token. Talk to the dashboard only through
+  `python scripts/starwars_cards.py` - it reads `STARWARS_URL` and `STARWARS_ADMIN_TOKEN`
+  from the environment, `.claude/settings.local.json` or the repository's `.env` (all
+  untracked), every time, so nothing needs exporting and no restart is needed.
+  Start with `python scripts/starwars_cards.py check`. If it reports them missing, tell the
+  admin to add two lines to `.env` (see docs/DEPLOY.md, step 5) and run `check` again in
+  this same session. Never ask for the token in chat, never print it, never `cat .env`.
 - Arguments: `paper <id>` or `tech <id>` (the number in the page address, e.g. `/paper/12`).
 
 ## 1. Get the cards
 
 ```bash
-curl -sf -H "Authorization: Bearer $STARWARS_ADMIN_TOKEN" "$STARWARS_URL/api/admin/cards/<kind>/<id>"
-curl -sf -H "Authorization: Bearer $STARWARS_ADMIN_TOKEN" "$STARWARS_URL/admin/cards/<kind>/<id>/figma.html" -o /tmp/cards-<kind>-<id>.html
+python scripts/starwars_cards.py info <kind> <id>
+python scripts/starwars_cards.py html <kind> <id> /tmp/cards-<kind>-<id>.html
 ```
 
 The first call returns the title, the number of cards and `edits.figma_url` if this post
@@ -42,7 +45,8 @@ existed: ask the admin to press **카드 다시 만들기** on the post page, th
   `card_01`, `card_02`, ... in order. Rename or resize with `use_figma` if they differ - the
   dashboard finds the cards by these names.
 - Compare one or two frames with the dashboard's PNGs (`get_screenshot` against
-  `$STARWARS_URL/files/card/<id>/<n>` for papers or `/files/tech/<id>/card/<n>` for tech) and
+  `<dashboard>/files/card/<id>/<n>` for papers or `/files/tech/<id>/card/<n>` for tech; the
+  dashboard address is printed by `check`) and
   fix obvious conversion problems (missing font, shifted text) with `use_figma`.
 - Give the admin the Figma file link.
 
@@ -63,8 +67,7 @@ or with a local `FIGMA_TOKEN` through `GET https://api.figma.com/v1/images/<file
 and send it:
 
 ```bash
-curl -sf -X PUT -H "Authorization: Bearer $STARWARS_ADMIN_TOKEN" -H "Content-Type: image/png" \
-  --data-binary @card_03.png "$STARWARS_URL/api/admin/cards/<kind>/<id>/3?figma_url=<url-encoded Figma link>"
+python scripts/starwars_cards.py put <kind> <id> 3 card_03.png --figma-url "<Figma link>"
 ```
 
 Send only the cards that changed. The dashboard keeps the originals; **원래 카드로 되돌리기**

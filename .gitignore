@@ -6,3 +6,4 @@ data/
 client_secret*.json
 service_account*.json
 .venv/
+.claude/settings.local.json
