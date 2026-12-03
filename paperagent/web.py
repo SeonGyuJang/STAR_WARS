@@ -10,7 +10,7 @@ from functools import wraps
 from flask import (Blueprint, abort, flash, jsonify, redirect, render_template, request, send_file, session,
                    url_for)
 
-from . import agent, cardnews, config, db, pdfs, pipeline, scheduler, storage, technews
+from . import agent, cardnews, config, db, pdfs, pipeline, scheduler, storage, technews, skills
 from .collectors import arxiv as arxiv_collector
 from .collectors import tech as tech_sources
 from .collectors import venues
@@ -551,6 +551,7 @@ def settings():
         type_label=venues.TYPE_LABEL,
         tech_source_list=tech_sources.SOURCES,
         tech_counts=db.tech_counts(),
+        reading_skills=skills.active(),
         settings=db.pipeline_settings(),
         runs=db.recent_runs(8),
         next_run=scheduler.next_run(),

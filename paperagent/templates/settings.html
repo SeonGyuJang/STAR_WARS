@@ -102,6 +102,12 @@
       </tbody>
     </table>
     <p class="note">입력이 가장 큰 정독은 저렴한 모델이, 점수를 정하는 평가는 가장 좋은 모델이 맡습니다. 모델은 환경 변수 <code>READER_MODEL</code>, <code>JUDGE_MODEL</code>, <code>WRITER_MODEL</code>, <code>SCREEN_MODEL</code>로 바꿀 수 있습니다.</p>
+    <div class="skills-box">
+      <h3>읽기 스킬</h3>
+      {% if reading_skills %}<p class="small muted">모든 판단·정독·평가·작성 단계가 아래 스킬의 규칙(출처에 있는 사실만, 숫자는 그대로, 주장과 근거 구분, 마지막 자기 점검)을 따릅니다. 내용은 <code>paperagent/skills/</code>의 파일을 고치면 바로 바뀝니다.</p>
+      <ul>{% for s in reading_skills %}<li><b>{{ s.name }}</b><span>{{ s.stages | join(' · ') }}</span></li>{% endfor %}</ul>
+      {% else %}<p class="small muted">스킬이 꺼져 있습니다 (<code>SKILLS_ENABLED=0</code>).</p>{% endif %}
+    </div>
   </section>
   <section class="card panel" id="runs">
     <div class="panel-h"><h2>실행 기록</h2></div>

@@ -497,3 +497,33 @@ def test_pages_survive_incomplete_data(fresh_db):
         paths += [f"/paper/{i}" for i in ids] + [f"/tech/{t}" for t in tids]
         for path in paths:
             assert c.get(path).status_code == 200, (addr, path)
+
+
+def test_reading_skills_go_into_every_stage(monkeypatch):
+    """Each Claude stage gets its skill's ground rules and its own stage guide; turning skills off leaves the prompt as is."""
+    from paperagent import agent, config, skills
+
+    seen = {}
+
+    def fake_stream(model, kwargs):
+        seen["system"] = kwargs["system"]
+        return SimpleNamespace(content=[SimpleNamespace(type="text", text='{"results": []}')], stop_reason="end_turn",
+                               stop_details=None, usage=SimpleNamespace(input_tokens=1, output_tokens=1,
+                                                                        cache_creation_input_tokens=0, cache_read_input_tokens=0),
+                               model=model)
+
+    monkeypatch.setattr(agent, "_stream", fake_stream)
+    monkeypatch.setattr(agent, "ensure_api", lambda: None)
+    agent._call("judge", "m", "JUDGE RULES", "x", {"type": "object"}, effort="low", max_tokens=10)
+    assert seen["system"].startswith("JUDGE RULES") and 'skill name="paper-review" stage="judging"' in seen["system"]
+    assert "Numbers are copied, not rewritten" in seen["system"] and "methodology_score - can we trust" in seen["system"]
+    agent._call("screen", "m", "TECH", "x", {"type": "object"}, effort="low", max_tokens=10, skill="tech_screen")
+    assert 'skill name="tech-explainer" stage="screening"' in seen["system"] and "The original is the source of truth" in seen["system"]
+    monkeypatch.setattr(config, "SKILLS_ENABLED", False)
+    agent._call("judge", "m", "JUDGE RULES", "x", {"type": "object"}, effort="low", max_tokens=10)
+    assert seen["system"] == "JUDGE RULES"
+    monkeypatch.setattr(config, "SKILLS_ENABLED", True)
+    for key, (name, stage) in skills.STAGES.items():  # every stage has its guide on disk
+        assert (skills.SKILLS_DIR / name / "references" / f"{stage}.md").exists(), key
+    assert {s["name"] for s in skills.active()} == {"paper-review", "tech-explainer"}
+    assert skills.meta("paper-review")["name"] == "paper-review"
