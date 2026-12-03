@@ -26,6 +26,8 @@ flowchart LR
 
 1. [supabase.com](https://supabase.com)에서 새 프로젝트를 만듭니다. 지역은 서버와 가까운 곳(예: Northeast Asia)을 고르세요.
 2. **연결 문자열:** 프로젝트 화면 위쪽 **Connect**에서 **Session pooler** URI를 복사하고 `[YOUR-PASSWORD]`를 데이터베이스 비밀번호로 바꿉니다. 이것이 `DATABASE_URL`입니다. 테이블은 첫 배포 때 자동으로 만들어집니다.
+   - 비밀번호를 넣을 때 `[ ]` 괄호까지 지우세요. 괄호가 남거나 비밀번호에 `@`·`#` 같은 문자가 있어도 앱이 알아서 고쳐 읽지만, 비밀번호는 영문·숫자로만 정하는 편이 가장 안전합니다.
+   - `db.<프로젝트>.supabase.co`(Direct connection)도 Fly.io에서 쓸 수 있지만, IPv4로도 되는 Session pooler를 권장합니다.
    ```
    postgresql://postgres.<프로젝트>:<비밀번호>@aws-0-<지역>.pooler.supabase.com:5432/postgres
    ```

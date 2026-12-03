@@ -227,3 +227,38 @@ def test_fly_files_are_consistent():
     docker = (root / "Dockerfile").read_text()
     assert "playwright install --with-deps chromium" in docker and '"-w", "1"' in docker and "wsgi:app" in docker
     assert not (root / ".github" / "workflows" / "worker.yml").exists()  # no hourly job failing without secrets
+
+
+def test_pasted_connection_strings_are_repaired(monkeypatch):
+    """The live deploy failed on '[password with @]': the brackets stay from Supabase's
+    [YOUR-PASSWORD] and an @ in the password moved the host. Both are fixed when read."""
+    from sqlalchemy.engine import make_url
+
+    cases = {
+        "postgresql://postgres:[pa@ss:Top1/2#3?x]@db.abc.supabase.co:5432/postgres": ("pa@ss:Top1/2#3?x", "db.abc.supabase.co"),
+        "postgresql://postgres.abc:plain@aws-0-ap-northeast-1.pooler.supabase.com:5432/postgres": ("plain", "aws-0-ap-northeast-1.pooler.supabase.com"),
+        "postgres://u:p%40already@h:5432/d": ("p@already", "h"),
+        "'postgresql://u:p@h/d' ": ("p", "h"),
+    }
+    for raw, (password, host) in cases.items():
+        monkeypatch.setenv("DATABASE_URL", raw)
+        url = make_url(config.database_url())
+        assert (url.drivername, url.password, url.host) == ("postgresql+psycopg", password, host), raw
+        assert make_url(config.masked_database_url()).password == "****"  # never shown
+    monkeypatch.delenv("DATABASE_URL")
+    assert config.database_url().startswith("sqlite:///")
+
+
+def test_initdb_says_what_is_wrong_without_the_password(monkeypatch, capsys):
+    import sqlalchemy
+
+    from paperagent import __main__ as cli
+
+    monkeypatch.setenv("DATABASE_URL", "postgresql://postgres:[s3cret@x]@db.example.invalid:5432/postgres")
+    monkeypatch.setattr(cli.db, "init_db", mock.Mock(side_effect=sqlalchemy.exc.OperationalError(
+        "connect", {}, Exception("failed to resolve host 'db.example.invalid'"))))
+    with pytest.raises(SystemExit) as stop:
+        cli.main(["initdb"])
+    err = capsys.readouterr().err
+    assert stop.value.code == 1 and "Cannot connect to the database" in err and "db.example.invalid" in err
+    assert "s3cret" not in err and "****" in err

@@ -40,17 +40,44 @@ ON_HEROKU = "DYNO" in os.environ
 ON_FLY = bool(os.environ.get("FLY_APP_NAME"))
 
 
+def _clean_credentials(url: str) -> str:
+    """Fix the two usual mistakes in a pasted connection string: the [ ] left
+    around the password from "[YOUR-PASSWORD]", and characters such as @ : / # ?
+    in the password that must be percent-encoded. The host comes after the LAST
+    @, so whatever the password holds, it stays the password."""
+    from urllib.parse import quote, unquote
+
+    scheme, sep, rest = url.partition("://")
+    if not sep or "@" not in rest:
+        return url
+    creds, _, host = rest.rpartition("@")
+    user, colon, password = creds.partition(":")
+    if not colon:
+        return url
+    password = password.strip()
+    if password.startswith("[") and password.endswith("]"):
+        password = password[1:-1]
+    return f"{scheme}://{user}:{quote(unquote(password), safe='')}@{host}"
+
+
 def database_url() -> str:
-    """DATABASE_URL (Heroku Postgres) or a local SQLite file."""
-    url = os.environ.get("DATABASE_URL")
+    """DATABASE_URL (Supabase or any Postgres) or a local SQLite file."""
+    url = (os.environ.get("DATABASE_URL") or "").strip().strip("'\"")
     if not url:
         return f"sqlite:///{DB_PATH}"
-    # Heroku still hands out postgres:// URLs; SQLAlchemy wants an explicit driver.
+    # postgres:// and postgresql:// URLs: SQLAlchemy wants an explicit driver.
     if url.startswith("postgres://"):
         url = "postgresql+psycopg://" + url[len("postgres://"):]
     elif url.startswith("postgresql://"):
         url = "postgresql+psycopg://" + url[len("postgresql://"):]
-    return url
+    return _clean_credentials(url)
+
+
+def masked_database_url() -> str:
+    """The database address with the password hidden, for error messages."""
+    import re
+
+    return re.sub(r"(://[^:/@]*:)(.*)@", r"\1****@", database_url())
 
 
 # Where card images and figures live: "local" (DATA_DIR) or "db" (blobs table).

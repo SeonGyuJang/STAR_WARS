@@ -43,7 +43,19 @@ def main(argv=None):
     args = ap.parse_args(argv)
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    db.init_db()
+    try:
+        db.init_db()
+    except Exception as exc:
+        if exc.__class__.__name__ != "OperationalError":
+            raise
+        from . import config
+
+        reason = str(getattr(exc, "orig", exc)).splitlines()[0]
+        print(f"Cannot connect to the database: {reason}\n"
+              f"  DATABASE_URL = {config.masked_database_url()}\n"
+              "  Check the host and port (Supabase: Connect -> Session pooler), the password\n"
+              "  (without the [ ] of [YOUR-PASSWORD]) and that the database is reachable.", file=sys.stderr)
+        sys.exit(1)
 
     if args.cmd == "initdb":
         print("database ready")
