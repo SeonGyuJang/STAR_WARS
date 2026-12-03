@@ -57,12 +57,12 @@
   </div>
 
   <aside class="side">
-    <section class="card">
+    {% if is_admin %}<section class="card">
       <div class="side-h"><h3>다음에 만들 소식</h3><a href="{{ url_for('web.queue', kind='tech') }}">대기열 보기</a></div>
       {% for t in upcoming %}
         <a class="mini" href="{{ url_for('web.tech_detail', item_id=t.id) }}"><span class="n">{{ t.interest if t.interest is not none else '-' }}</span><span>{{ t.title }}<br><span class="small muted">{{ tech_source_names.get(t.source) }}{% if t.interest_reason %} · {{ t.interest_reason }}{% endif %}</span></span></a>
       {% else %}<p class="small muted">다음 실행 때 새 소식을 모아 고릅니다.</p>{% endfor %}
-    </section>
+    </section>{% endif %}
     <section class="card">
       <div class="side-h"><h3>출처별 소식</h3>{% if is_admin %}<a href="{{ url_for('web.settings') }}#tech">편집</a>{% endif %}</div>
       <ul class="kw-vlist">

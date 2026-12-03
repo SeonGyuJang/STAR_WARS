@@ -16,7 +16,7 @@
 <section class="card cards-panel {{ theme }}" id="cards">
   {% if rendering %}<p class="rendering" data-reload="12"><span class="spin" aria-hidden="true"></span>카드뉴스를 다시 만드는 중입니다. 끝나면 자동으로 새로고침됩니다.</p>{% endif %}
   <div class="score-top"><h3>카드뉴스 {% if slides %}<span class="count">{{ slides | length }}장{% if slides | selectattr('mp4') | list %} · 영상 포함{% endif %}</span>{% endif %}</h3>
-    {% if slides %}<a class="small strong" href="{{ zip_url }}">전체 받기 (ZIP)</a>{% endif %}</div>
+    {% if slides and is_admin %}<a class="small strong" href="{{ zip_url }}">전체 받기 (ZIP)</a>{% endif %}</div>
   {% if slides %}
     <div class="carousel" data-carousel>
       <div class="slides">{% for s in slides %}{% if s.mp4 %}<video src="{{ s.mp4 }}" poster="{{ s.png }}" muted loop playsinline preload="metadata" aria-label="카드 {{ s.n }} (영상)"></video>{% else %}<img src="{{ s.png }}" alt="카드 {{ s.n }}" loading="lazy">{% endif %}{% endfor %}</div>

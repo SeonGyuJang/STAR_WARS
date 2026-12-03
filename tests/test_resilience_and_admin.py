@@ -96,11 +96,11 @@ def test_bad_api_key_still_collects_and_refreshes_trends(fresh_db):
     refresh.assert_called_once()  # trends refreshed even though Claude failed
     assert fresh_db.papers_by_status("new")[0]["uid"] == "arxiv:2610.00002"  # left for the next run
     assert agent.api_status()["ok"] is False
-    # admin sees the reason and the check button; visitors see a gentle note
+    # admin sees the reason and the check button; visitors see nothing about it
     admin_html = _client().get("/").get_data(as_text=True)
     assert "Claude API를 쓸 수 없어 AI 리뷰가 멈춰 있습니다" in admin_html and "API 다시 확인" in admin_html
     public_html = _client("10.1.2.3").get("/").get_data(as_text=True)
-    assert "새 논문 리뷰가 잠시 멈춰 있습니다" in public_html and "API 다시 확인" not in public_html
+    assert "리뷰가 잠시 멈춰" not in public_html and "API 다시 확인" not in public_html and "Claude API" not in public_html
     # partial runs don't count as done, so the hourly job retries once the key is fixed
     assert pipeline.is_due()
 

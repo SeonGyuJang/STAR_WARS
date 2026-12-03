@@ -53,6 +53,26 @@ def csrf_token():
     return session["_csrf"]
 
 
+# What visitors may open: the lists and the finished write-ups, with the card
+# images, clips and figures those pages show. Everything else (trends, queue,
+# settings, runs, downloads, APIs, and any route added later) is for the admin.
+PUBLIC_ENDPOINTS = {
+    "web.index", "web.paper_detail", "web.tech_index", "web.tech_detail",
+    "web.file_card", "web.file_card_video", "web.file_tech_card", "web.file_tech_video", "web.file_figure",
+    "web.login", "web.logout", "static",
+}
+
+
+@bp.before_app_request
+def visitors_see_write_ups_only():
+    if request.endpoint in PUBLIC_ENDPOINTS or request.endpoint is None or is_admin():
+        return None
+    if request.path.startswith("/api/"):
+        abort(403)
+    flash("관리자 로그인이 필요합니다.", "warn")
+    return redirect(url_for("web.login", next=request.path if request.method == "GET" else None))
+
+
 @bp.before_app_request
 def check_csrf():
     if request.method == "POST":
@@ -212,7 +232,7 @@ def index():
 @bp.route("/paper/<int:paper_id>")
 def paper_detail(paper_id):
     p = db.get_paper(paper_id)
-    if not p:
+    if not p or (p["status"] != "done" and not is_admin()):  # visitors see finished reviews only
         abort(404)
     caption = None
     if p["status"] == "done" and p.get("review"):
@@ -265,6 +285,8 @@ def tech_index():
 @bp.route("/tech/<int:item_id>")
 def tech_detail(item_id):
     t = db.get_tech(item_id) or abort(404)
+    if t["status"] != "done" and not is_admin():
+        abort(404)
     r = t.get("review") or {}
     caption = technews.build_caption(t, r) if t["status"] == "done" and r.get("caption") else None
     return render_template("tech_item.html", t=t, r=r, caption=caption, slides=_slides("tech", t), share_url=request.url,

@@ -493,8 +493,10 @@ def test_pages_survive_incomplete_data(fresh_db):
     for addr in ("127.0.0.1", "10.0.0.9"):
         c = app.test_client()
         c.environ_base["REMOTE_ADDR"] = addr
-        paths = ["/", "/?sort=score", "/tech", "/tech?sort=interest", "/queue", "/queue?kind=tech", "/trending"]
+        paths = ["/", "/?sort=score", "/tech", "/tech?sort=interest"]
         paths += [f"/paper/{i}" for i in ids] + [f"/tech/{t}" for t in tids]
+        if addr == "127.0.0.1":
+            paths += ["/queue", "/queue?kind=tech", "/trending"]
         for path in paths:
             assert c.get(path).status_code == 200, (addr, path)
 
@@ -527,3 +529,40 @@ def test_reading_skills_go_into_every_stage(monkeypatch):
         assert (skills.SKILLS_DIR / name / "references" / f"{stage}.md").exists(), key
     assert {s["name"] for s in skills.active()} == {"paper-review", "tech-explainer"}
     assert skills.meta("paper-review")["name"] == "paper-review"
+
+
+def test_visitors_reach_only_the_lists_and_finished_write_ups(fresh_db, monkeypatch):
+    from paperagent import config, create_app
+
+    db = fresh_db
+    monkeypatch.setattr(config, "ADMIN_PASSWORD", "pw")
+    db.insert_paper({"uid": "arxiv:done", "source_kind": "arxiv", "title": "Done paper", "abstract": "a", "authors": []})
+    db.insert_paper({"uid": "arxiv:queued", "source_kind": "arxiv", "title": "Queued paper", "abstract": "a", "authors": []})
+    done, queued = db.get_paper_by_uid("arxiv:done")["id"], db.get_paper_by_uid("arxiv:queued")["id"]
+    db.update_paper(done, status="done", review={"title_ko": "끝난 리뷰", "one_liner": "한 줄", "tldr": "요약"}, reviewed_at=db.now_iso())
+    db.update_paper(queued, status="screened")
+    db.insert_tech({"uid": "hn:done", "source": "hn", "title": "Done tech", "url": "https://x", "meta": {}})
+    db.insert_tech({"uid": "hn:new", "source": "hn", "title": "New tech", "url": "https://x", "meta": {}})
+    tdone, tnew = db.get_tech_by_uid("hn:done")["id"], db.get_tech_by_uid("hn:new")["id"]
+    db.update_tech(tdone, status="done", review={"title_ko": "테크", "one_liner": "한 줄", "summary": "요약", "caption": "c"})
+
+    app = create_app(start_scheduler=False)
+    v = app.test_client()
+    for path in ("/", "/tech", f"/paper/{done}", f"/tech/{tdone}"):
+        assert v.get(path).status_code == 200, path
+    for path in (f"/paper/{queued}", f"/tech/{tnew}"):  # not finished: not public
+        assert v.get(path).status_code == 404, path
+    for path in ("/trending", "/queue", "/queue?kind=tech", "/settings", f"/files/cards/{done}.zip", f"/files/tech/{tdone}/cards.zip"):
+        r = v.get(path)
+        assert r.status_code == 302 and "/login" in r.headers["Location"], path
+    for path in ("/api/run/live", "/api/status", "/api/papers"):
+        assert v.get(path).status_code == 403, path
+    home = v.get("/").get_data(as_text=True)
+    assert 'href="/trending"' not in home and 'href="/queue"' not in home and 'href="/settings"' not in home
+    assert 'id="console"' not in home and "관리자 로그인" in home
+    # the admin sees everything
+    token = _csrf(v)
+    v.post("/login", data={"password": "pw", "_csrf": token})
+    for path in ("/trending", "/queue", "/settings", f"/paper/{queued}", f"/tech/{tnew}"):
+        assert v.get(path).status_code == 200, path
+    assert 'href="/trending"' in v.get("/").get_data(as_text=True)
