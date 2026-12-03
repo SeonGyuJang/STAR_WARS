@@ -26,7 +26,9 @@ def _env_float(name: str, default: float) -> float:
 
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-DATA_DIR = Path(os.environ.get("DATA_DIR", BASE_DIR / "data"))
+# Vercel sets VERCEL in its functions; only /tmp is writable there.
+ON_VERCEL = bool(os.environ.get("VERCEL"))
+DATA_DIR = Path(os.environ.get("DATA_DIR", "/tmp/starwars-data" if ON_VERCEL else BASE_DIR / "data"))
 DB_PATH = Path(os.environ.get("DB_PATH", DATA_DIR / "paperagent.db"))
 
 # Times on the dashboard and in run logs are shown in this zone (stored as UTC).
@@ -52,7 +54,12 @@ def database_url() -> str:
 # Where card images and figures live: "local" (DATA_DIR) or "db" (blobs table).
 # Defaults to "db" whenever a Postgres DATABASE_URL is set, because the dyno
 # filesystem does not survive restarts.
-STORAGE_BACKEND = os.environ.get("STORAGE_BACKEND") or ("db" if os.environ.get("DATABASE_URL") else "local")
+# Supabase Storage (a private bucket) for card images, clips and figures.
+SUPABASE_URL = os.environ.get("SUPABASE_URL", "").rstrip("/")
+SUPABASE_SERVICE_ROLE_KEY = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "")
+SUPABASE_BUCKET = os.environ.get("SUPABASE_BUCKET", "starwars")
+STORAGE_BACKEND = os.environ.get("STORAGE_BACKEND") or (
+    "supabase" if SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY else "db" if os.environ.get("DATABASE_URL") else "local")
 
 # --- Claude: one model per job, priced to what the job needs ----------------
 # reader  - reads the whole PDF (the big input) and writes factual English notes
@@ -95,7 +102,19 @@ DEFAULT_TECH_MAX_PER_SOURCE = _env_int("TECH_MAX_PER_SOURCE", 15)
 DEFAULT_TECH_SOURCES = [s.strip() for s in os.environ.get("TECH_SOURCES", "github,hn,geeknews,hf").split(",") if s.strip()]
 # In-process scheduler. Off by default on Heroku, where the Heroku Scheduler
 # add-on runs `python -m paperagent run --if-due` instead.
-SCHEDULER_ENABLED = os.environ.get("SCHEDULER_ENABLED", "0" if ON_HEROKU else "1") == "1"
+SCHEDULER_ENABLED = os.environ.get("SCHEDULER_ENABLED", "0" if ON_HEROKU or ON_VERCEL else "1") == "1"
+
+# Where runs happen. "local": in a thread of this server (one machine). "remote":
+# the dashboard only queues the work (jobs table) and asks a worker to start -
+# the GitHub Actions workflow .github/workflows/worker.yml, which also runs hourly.
+# Serverless hosts such as Vercel cannot run them, so it is the default there.
+WORKER_MODE = os.environ.get("WORKER_MODE") or ("remote" if ON_VERCEL else "local")
+# Starting the worker right away (workflow_dispatch). Without a token the queued
+# work waits for the worker's next scheduled run.
+GITHUB_DISPATCH_TOKEN = os.environ.get("GITHUB_DISPATCH_TOKEN", "")
+GITHUB_REPO = os.environ.get("GITHUB_REPO", "SeonGyuJang/STAR_WARS")
+WORKER_WORKFLOW = os.environ.get("WORKER_WORKFLOW", "worker.yml")
+WORKER_REF = os.environ.get("WORKER_REF", "main")
 
 # --- External services ----------------------------------------------------
 # OpenAlex asks for a contact address to use its "polite pool".
@@ -106,7 +125,19 @@ HTTP_USER_AGENT = os.environ.get(
 )
 
 # --- Dashboard ------------------------------------------------------------
-SECRET_KEY = os.environ.get("SECRET_KEY", "change-me")
+def _secret_key():
+    """SECRET_KEY, or one derived from the admin password and database so every
+    serverless instance signs sessions the same way."""
+    if os.environ.get("SECRET_KEY"):
+        return os.environ["SECRET_KEY"]
+    if os.environ.get("ADMIN_PASSWORD"):
+        import hashlib
+
+        return hashlib.sha256(("star-wars:" + os.environ["ADMIN_PASSWORD"] + os.environ.get("DATABASE_URL", "")).encode()).hexdigest()
+    return "change-me"
+
+
+SECRET_KEY = _secret_key()
 # When set, adding/removing keywords & journals and manual runs require login.
 ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "")
 SITE_NAME = os.environ.get("SITE_NAME", "STAR WARS")

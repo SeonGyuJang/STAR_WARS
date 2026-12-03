@@ -84,7 +84,7 @@ WRITER_MODEL=claude-haiku-5-5  # 한국어 문장이 약간 단조로워질 수 
 | 이름 | 필수 | 기본값 | 설명 |
 |---|---|---|---|
 | `ANTHROPIC_API_KEY` | ✅ | | Claude API 키 |
-| `SECRET_KEY` | ✅ | `change-me` | 로그인 세션·CSRF용 비밀값. `python -c "import secrets; print(secrets.token_urlsafe(48))"`로 생성 |
+| `SECRET_KEY` | ✅ | (`ADMIN_PASSWORD`에서 만듦) | 로그인 세션·CSRF용 비밀값. `python -c "import secrets; print(secrets.token_urlsafe(48))"`로 생성 |
 | `ADMIN_PASSWORD` | 공개 시 ✅ | (없음) | 설정 페이지·관리 기능 로그인 비밀번호. 비우면 이 컴퓨터(127.0.0.1)에서만 관리자 |
 | `OPENALEX_MAILTO` | 권장 | | 본인 이메일. 저널 조회가 더 안정적 |
 | `SEMANTIC_SCHOLAR_API_KEY` | | | 인용 추적용. [신청 폼](https://www.semanticscholar.org/product/api)에서 발급 |
@@ -98,6 +98,14 @@ WRITER_MODEL=claude-haiku-5-5  # 한국어 문장이 약간 단조로워질 수 
 | `TECH_LOOKBACK_DAYS` | | `1` | 테크 소식 수집 기간(일)의 처음 값. 1=오늘, 7=일주일, 최대 30. 설정 화면에서 바꿀 수 있습니다 |
 | `TECH_MAX_PER_SOURCE` | | `15` | 출처마다 모을 테크 소식 수의 처음 값 (5~100) |
 | `TECH_MIN_INTEREST` | | `7` | 테크 소식을 카드뉴스로 만들 최소 흥미도(0~10)의 처음 값 |
+| `SKILLS_ENABLED` | | `1` | 논문·테크 봇이 `paperagent/skills`의 읽기 스킬을 따를지. 0이면 끕니다 |
+| `SUPABASE_URL` / `SUPABASE_SERVICE_ROLE_KEY` | Vercel ✅ | | 카드 이미지·영상·그림을 둘 Supabase Storage. 넣으면 저장소가 자동으로 Supabase가 됩니다 ([DEPLOY.md](DEPLOY.md)) |
+| `SUPABASE_BUCKET` | | `starwars` | Storage 버킷 이름 (없으면 비공개로 만듭니다) |
+| `WORKER_MODE` | | Vercel `remote`, 그 외 `local` | `remote`면 실행 요청을 대기열에 넣고 GitHub Actions 작업 서버가 처리합니다 |
+| `GITHUB_DISPATCH_TOKEN` | 권장 | | 실행 버튼을 누르면 작업 서버를 바로 시작하는 GitHub 토큰 (Actions 쓰기 권한). 없으면 매시간 정기 실행 때 처리 |
+| `GITHUB_REPO` / `WORKER_REF` | | `SeonGyuJang/STAR_WARS` / `main` | 작업 서버 워크플로가 있는 저장소와 브랜치 |
+| `FIGMA_TOKEN` | | | Figma 개인 토큰(file_content:read). 카드 편집의 **Figma에서 가져오기**에 필요 |
+| `ADMIN_API_TOKEN` | | | Claude Code가 고친 카드를 보낼 때 쓰는 토큰 (긴 임의 문자열) |
 | `GITHUB_TOKEN` | | | 선택. GitHub Trending 페이지를 못 읽을 때 쓰는 GitHub 검색 API의 호출 한도를 늘립니다 (권한 없는 토큰이면 충분) |
 | `VIDEO_CARDS` | | `1` | `0`이면 마지막 장 영상(MP4)을 만들지 않고 모두 이미지 카드로 만듭니다 |
 | `FFMPEG_EXECUTABLE` | | | 영상 카드에 쓸 ffmpeg 경로. 비우면 시스템 ffmpeg, 없으면 `imageio-ffmpeg` 패키지에 들어 있는 것을 씁니다 (Heroku는 따로 설치할 필요 없음) |

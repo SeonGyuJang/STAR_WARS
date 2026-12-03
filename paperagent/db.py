@@ -156,6 +156,20 @@ blobs = Table(
     Column("updated_at", String(32), nullable=False),
 )
 
+# Work the dashboard asked for when runs happen elsewhere (config.WORKER_MODE
+# "remote"): the worker takes pending jobs in order (see jobs.py).
+jobs_t = Table(
+    "jobs", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("kind", String(30), nullable=False),
+    Column("params", Text, nullable=False),
+    Column("status", String(20), nullable=False, default="pending"),
+    Column("error", Text),
+    Column("created_at", String(32), nullable=False),
+    Column("started_at", String(32)),
+    Column("finished_at", String(32)),
+)
+
 JSON_FIELDS = ("authors", "categories", "matched_keywords", "review", "card_paths", "card_videos", "meta", "media")
 
 DEFAULT_KEYWORDS = [
@@ -194,6 +208,11 @@ def engine():
             @event.listens_for(_engine, "connect")
             def _wal(dbapi_conn, _):
                 dbapi_conn.execute("PRAGMA journal_mode=WAL")
+        elif config.ON_VERCEL or ":6543/" in url or "pooler.supabase.com" in url:
+            # Serverless functions and Supabase's transaction pooler: no pool of our
+            # own, and no prepared statements (a pooled connection may change between
+            # statements).
+            _engine = create_engine(url, poolclass=NullPool, connect_args={"prepare_threshold": None})
         else:
             _engine = create_engine(url, pool_pre_ping=True, pool_size=5, max_overflow=5)
         _engine_url = url
@@ -863,3 +882,69 @@ def skip_tech(item_ids) -> int:
     with engine().begin() as conn:
         return conn.execute(update(tech_items).where(tech_items.c.id.in_(list(item_ids)), tech_items.c.status != "done")
                             .values(status="skipped", priority=-1, updated_at=now_iso())).rowcount
+
+
+# --- jobs (work queued for a remote worker) ------------------------------------
+
+def add_job(kind: str, params: dict) -> int:
+    """Queue a job; the same job already waiting is not queued twice. Returns its id."""
+    blob = json.dumps(params, ensure_ascii=False, sort_keys=True)
+    with engine().begin() as conn:
+        same = conn.execute(select(jobs_t.c.id).where(jobs_t.c.kind == kind, jobs_t.c.params == blob,
+                                                     jobs_t.c.status == "pending")).first()
+        if same:
+            return same[0]
+        return conn.execute(jobs_t.insert().values(kind=kind, params=blob, status="pending", created_at=now_iso())
+                            ).inserted_primary_key[0]
+
+
+def _job(row):
+    if row is None:
+        return None
+    d = dict(row._mapping)
+    d["params"] = json.loads(d["params"] or "{}")
+    return d
+
+
+def pending_jobs(limit: int = 50):
+    with engine().connect() as conn:
+        return [_job(r) for r in conn.execute(select(jobs_t).where(jobs_t.c.status == "pending")
+                                              .order_by(jobs_t.c.id).limit(limit))]
+
+
+def claim_job(job_id: int) -> bool:
+    """Take a pending job (only one worker gets it)."""
+    with engine().begin() as conn:
+        return conn.execute(update(jobs_t).where(jobs_t.c.id == job_id, jobs_t.c.status == "pending")
+                            .values(status="running", started_at=now_iso())).rowcount == 1
+
+
+def release_job(job_id: int):
+    """Put a job back (e.g. a run was already going)."""
+    with engine().begin() as conn:
+        conn.execute(update(jobs_t).where(jobs_t.c.id == job_id).values(status="pending", started_at=None))
+
+
+def finish_job(job_id: int, error: str | None = None):
+    with engine().begin() as conn:
+        conn.execute(update(jobs_t).where(jobs_t.c.id == job_id)
+                     .values(status="error" if error else "done", error=(error or None) and error[:2000], finished_at=now_iso()))
+
+
+def latest_job(kind: str, params: dict):
+    blob = json.dumps(params, ensure_ascii=False, sort_keys=True)
+    with engine().connect() as conn:
+        return _job(conn.execute(select(jobs_t).where(jobs_t.c.kind == kind, jobs_t.c.params == blob)
+                                 .order_by(jobs_t.c.id.desc()).limit(1)).first())
+
+
+def recent_jobs(limit: int = 10):
+    with engine().connect() as conn:
+        return [_job(r) for r in conn.execute(select(jobs_t).order_by(jobs_t.c.id.desc()).limit(limit))]
+
+
+def mark_stale_jobs(max_age_hours: float = 3):
+    """Jobs left 'running' by a worker that died go back to the queue."""
+    with engine().begin() as conn:
+        conn.execute(update(jobs_t).where(jobs_t.c.status == "running", jobs_t.c.started_at < ago_iso(hours=max_age_hours))
+                     .values(status="pending", started_at=None))

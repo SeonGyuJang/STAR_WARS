@@ -3,7 +3,10 @@ import logging
 import re
 from pathlib import Path
 
-import pymupdf as fitz
+try:
+    import pymupdf as fitz
+except ImportError:  # web-only install (Vercel): PDFs are read by the worker
+    fitz = None
 
 from .collectors import http_get
 

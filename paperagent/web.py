@@ -11,7 +11,7 @@ from functools import wraps
 from flask import (Blueprint, abort, flash, jsonify, redirect, render_template, request, send_file, session,
                    url_for)
 
-from . import agent, cardedit, cardnews, config, db, pdfs, pipeline, scheduler, skills, storage, technews
+from . import agent, cardedit, cardnews, config, db, jobs, pdfs, pipeline, scheduler, skills, storage, technews
 from .collectors import arxiv as arxiv_collector
 from .collectors import short_error
 from .collectors import tech as tech_sources
@@ -102,6 +102,7 @@ def inject_globals():
         "csrf_token": csrf_token,
         "is_admin": is_admin(),
         "admin_enabled": bool(config.ADMIN_PASSWORD),
+        "on_vercel": config.ON_VERCEL,
         "running": pipeline.is_running(),
         "api": agent.api_status(),
         "tech_tiles": cardnews.tech_tiles,
@@ -326,7 +327,7 @@ def tech_run():
     days = min(max(days, 1), 30) if days else None  # this run only; empty = the setting
     if not _api_ready_or_flash():
         return redirect(request.referrer or url_for("web.tech_index"))
-    if pipeline.run_in_background("manual", tech_only=True, tech_ids=ids or None, tech_days=days):
+    if _start("manual", tech_only=True, tech_ids=ids or None, tech_days=days):
         span = f"최근 {days}일" if days else f"최근 {db.pipeline_settings()['tech_lookback_days']}일"
         flash(f"선택한 {len(ids)}개로 테크 카드뉴스를 만드는 중입니다." if ids else
               f"{span} 테크 소식을 모아 카드뉴스를 만드는 중입니다. 오른쪽 위 진행 상황에서 볼 수 있어요.", "ok")
@@ -343,7 +344,7 @@ def tech_reprocess(item_id):
         abort(404)
     if not _api_ready_or_flash():
         return redirect(url_for("web.tech_detail", item_id=item_id))
-    if pipeline.run_in_background("manual", tech_only=True, tech_ids=[item_id]):
+    if _start("manual", tech_only=True, tech_ids=[item_id]):
         flash("이 소식을 원문부터 다시 읽고 있습니다. 1~2분 뒤 새로고침해 주세요.", "ok")
     else:
         db.queue_tech([item_id])
@@ -379,8 +380,7 @@ def file_tech_zip(item_id):
     if not t or not t.get("card_paths"):
         abort(404)
     data = cardnews.zip_cards(f"tech/{item_id}/cards/", t["card_paths"], t.get("card_videos"))
-    return send_file(io.BytesIO(data), mimetype="application/zip", as_attachment=True,
-                     download_name=f"technews-{cardnews.slug(t['title'])}.zip")
+    return _send_zip(data, f"technews-{cardnews.slug(t['title'])}.zip")
 
 
 @bp.route("/trending")
@@ -497,7 +497,7 @@ def queue_tech_pick():
         return redirect(back)
     n = db.queue_tech(ids)
     if when == "now" and _api_ready_or_flash():
-        if pipeline.run_in_background("manual", tech_only=True, tech_ids=ids):
+        if _start("manual", tech_only=True, tech_ids=ids):
             flash(f"선택한 {n}개로 테크 카드뉴스를 만들기 시작했습니다. 오른쪽 위에서 진행 상황을 볼 수 있어요.", "ok")
         else:
             flash(f"다른 실행이 진행 중이라 {n}개를 맨 앞에 넣었습니다. 다음 실행 때 가장 먼저 만듭니다.", "warn")
@@ -529,7 +529,7 @@ def queue_read():
         return redirect(url_for("web.queue"))
     n = db.queue_papers(ids)
     if request.form.get("when") == "now" and _api_ready_or_flash():
-        if pipeline.run_in_background("manual", paper_ids=ids):
+        if _start("manual", paper_ids=ids):
             flash(f"선택한 {n}편을 지금 읽기 시작했습니다. 몇 분 뒤 새로고침해 주세요.", "ok")
         else:
             flash(f"다른 실행이 진행 중이라 {n}편을 대기열 맨 앞에 넣었습니다. 다음 실행 때 가장 먼저 읽습니다.", "warn")
@@ -540,7 +540,34 @@ def queue_read():
 
 # --- files --------------------------------------------------------------------
 
+def _signed_redirect(key, download_name=None, as_attachment=False):
+    """Supabase: send big files (videos, ZIPs) straight from storage - a Vercel
+    function cannot answer with more than 4.5 MB."""
+    link = storage.signed_url(key)
+    if not link:
+        return None
+    if as_attachment and download_name:
+        from urllib.parse import quote
+
+        link += ("&" if "?" in link else "?") + "download=" + quote(download_name)
+    return redirect(link)
+
+
+def _send_zip(data: bytes, name: str):
+    if config.STORAGE_BACKEND == "supabase":
+        key = f"exports/{name}"
+        storage.put(key, data, "application/zip")
+        resp = _signed_redirect(key, name, as_attachment=True)
+        if resp:
+            return resp
+    return send_file(io.BytesIO(data), mimetype="application/zip", as_attachment=True, download_name=name)
+
+
 def _send_stored(key: str, download_name=None, as_attachment=False):
+    if config.STORAGE_BACKEND == "supabase" and key.endswith((".mp4", ".zip")):
+        resp = _signed_redirect(key, download_name or key.rsplit("/", 1)[-1], as_attachment)
+        if resp:
+            return resp
     item = storage.get(key)
     if item is None:
         abort(404)
@@ -571,8 +598,7 @@ def file_cards_zip(paper_id):
     if not p or not p.get("card_paths"):
         abort(404)
     data = cardnews.zip_cards(f"cards/{paper_id}/", p["card_paths"], p.get("card_videos"))
-    return send_file(io.BytesIO(data), mimetype="application/zip", as_attachment=True,
-                     download_name=f"cardnews-{cardnews.slug(p['title'])}.zip")
+    return _send_zip(data, f"cardnews-{cardnews.slug(p['title'])}.zip")
 
 
 # --- card editing (admin) ----------------------------------------------------------
@@ -700,6 +726,8 @@ def settings():
         tech_source_list=tech_sources.SOURCES,
         tech_counts=db.tech_counts(),
         reading_skills=skills.active(),
+        worker={"remote": jobs.remote(), "dispatch": bool(config.GITHUB_DISPATCH_TOKEN), "repo": config.GITHUB_REPO,
+                "workflow": config.WORKER_WORKFLOW, "jobs": db.recent_jobs(8) if jobs.remote() else []},
         settings=db.pipeline_settings(),
         runs=db.recent_runs(8),
         next_run=scheduler.next_run(),
@@ -731,7 +759,10 @@ def trending_refresh():
     if pipeline.is_running():
         flash("다른 실행이 진행 중입니다. 끝나면 트렌드도 함께 갱신됩니다.", "warn")
     else:
-        threading.Thread(target=pipeline.refresh_trending_only, daemon=True).start()
+        if jobs.remote():
+            jobs.request("trending")
+        else:
+            threading.Thread(target=pipeline.refresh_trending_only, daemon=True).start()
         flash("트렌드를 갱신하고 있습니다. 1~2분 뒤 새로고침해 주세요.", "ok")
     return redirect(url_for("web.trending_view"))
 
@@ -890,7 +921,7 @@ def save_tech_settings():
 @admin_required
 def run_now():
     api_ok = agent.api_status().get("ok")
-    if pipeline.run_in_background("manual"):
+    if _start("manual"):
         if api_ok:
             flash("실행을 시작했습니다. 오른쪽 위 '논문 읽는 중'을 누르면 진행 상황을 볼 수 있어요.", "ok")
         else:
@@ -925,7 +956,7 @@ def add_paper():
         return redirect(request.referrer or url_for("web.settings"))
     if not _api_ready_or_flash():
         return redirect(url_for("web.paper_detail", paper_id=pid))
-    if pipeline.run_in_background("manual", paper_ids=[pid]):
+    if _start("manual", paper_ids=[pid]):
         flash("논문을 읽기 시작했습니다. 몇 분 뒤 새로고침해 주세요.", "ok")
     else:
         flash("다른 실행이 진행 중입니다. 논문은 대기열에 추가되어 다음 실행 때 읽습니다.", "warn")
@@ -956,7 +987,7 @@ def upload_pdf():
         return redirect(url_for("web.settings") + "#upload")
     if not _api_ready_or_flash():
         flash(f"{len(added)}편을 대기열 맨 앞에 넣었습니다. API를 확인하면 다음 실행 때 읽습니다.", "warn")
-    elif pipeline.run_in_background("manual", paper_ids=added):
+    elif _start("manual", paper_ids=added):
         flash(f"{len(added)}편을 올렸습니다. 관련도 판단 → 정독 → 평가 → 카드뉴스 순서로 진행합니다. "
               "오른쪽 위 '논문 읽는 중'을 누르면 진행 상황을 볼 수 있어요.", "ok")
     else:
@@ -987,7 +1018,7 @@ def reprocess(paper_id):
         abort(404)
     if not _api_ready_or_flash():
         return redirect(request.referrer or url_for("web.paper_detail", paper_id=paper_id))
-    if pipeline.run_in_background("manual", paper_ids=[paper_id]):
+    if _start("manual", paper_ids=[paper_id]):
         flash("AI가 이 논문을 읽기 시작했습니다. 몇 분 뒤 새로고침해 주세요.", "ok")
     else:
         db.queue_papers([paper_id])
@@ -1003,7 +1034,22 @@ _render_errors = {}
 _render_lock = threading.Lock()
 
 
+def _start(*args, **kwargs) -> bool:
+    """Start a run here, or queue it for the worker (remote mode) and say so."""
+    started = pipeline.run_in_background(*args, **kwargs)
+    if started and jobs.remote():
+        flash("작업 서버(GitHub Actions)에 요청했습니다. 보통 1~3분 안에 시작되고, 진행 상황은 실행 콘솔에서 볼 수 있어요."
+              if config.GITHUB_DISPATCH_TOKEN else
+              "작업을 대기열에 넣었습니다. 작업 서버가 다음 정기 실행(매시간) 때 처리합니다.", "ok")
+    return started
+
+
 def _render_in_background(key, fn, item_id) -> bool:
+    if jobs.remote():  # the worker makes the cards
+        if jobs.pending("rerender", kind=key[0], id=item_id):
+            return False
+        jobs.request("rerender", kind=key[0], id=item_id)
+        return True
     with _render_lock:
         if key in _rendering:
             return False
@@ -1024,6 +1070,13 @@ def _render_in_background(key, fn, item_id) -> bool:
 
 def _render_state(key):
     """(being made now?, last error) for a post's cards; the error is shown once."""
+    if jobs.remote():
+        busy = jobs.pending("rerender", kind=key[0], id=key[1])
+        err = None if busy else jobs.failed("rerender", kind=key[0], id=key[1])
+        if err and session.get("render_error_shown") != f"{key}:{err[:40]}":
+            session["render_error_shown"] = f"{key}:{err[:40]}"
+            flash(f"카드뉴스 생성 실패: {err[:300]}", "error")
+        return busy
     err = _render_errors.pop(key, None)
     if err:
         flash(f"카드뉴스 생성 실패: {err}", "error")

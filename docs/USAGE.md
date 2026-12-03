@@ -50,7 +50,7 @@ python -m venv .venv
 ### 3단계: 패키지와 브라우저 설치
 
 ```bash
-pip install -r requirements.txt
+pip install -r requirements-worker.txt
 python -m playwright install chromium     # 카드뉴스를 PNG로 찍는 브라우저 (한 번만)
 ```
 
