@@ -183,7 +183,7 @@ def process_item(item: dict, say=log.info) -> tuple[bool, float]:
 def rerender(item_id: int):
     item = db.get_tech(item_id)
     cards, videos = cardnews.render_tech_and_store(item, item["review"])
-    db.update_tech(item_id, card_paths=cards, card_videos=videos)
+    db.update_tech(item_id, card_paths=cards, card_videos=videos, review=cardnews.drop_edits(item["review"]))
     return cards
 
 

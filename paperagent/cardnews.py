@@ -272,6 +272,10 @@ def capture(html: str, out_dir: Path, videos=True):
                 path = out_dir / f"card_{i:02d}.png"
                 el.screenshot(path=str(path))
                 paths.append(str(path))
+            try:  # the laid-out cards as one static HTML file, for editing in Figma
+                (out_dir / "figma.html").write_text(_inline_files(page.evaluate(_SNAPSHOT_JS)), encoding="utf-8")
+            except Exception as exc:
+                log.warning("Figma snapshot failed: %s", exc)
             for i, el in enumerate(slides, start=1) if videos and video.available() else ():
                 src = el.get_attribute("data-video")
                 if not src:
@@ -283,6 +287,43 @@ def capture(html: str, out_dir: Path, videos=True):
         finally:
             browser.close()
     return paths, clips
+
+
+# After the layout script has sized every slide: a copy of the page without
+# scripts, each slide named card_NN (the Figma frames take these names), laid
+# out one under another.
+_SNAPSHOT_JS = """() => {
+  const doc = document.documentElement.cloneNode(true);
+  doc.querySelectorAll('script').forEach((s) => s.remove());
+  doc.querySelectorAll('section.slide').forEach((s, i) => {
+    const name = 'card_' + String(i + 1).padStart(2, '0');
+    s.id = name; s.setAttribute('data-name', name); s.setAttribute('aria-label', name);
+    s.classList.remove('play', 'mask-mode');
+  });
+  const style = document.createElement('style');
+  style.textContent = 'body{display:flex;flex-direction:column;gap:120px;padding:120px;background:#e9e9e9}'
+    + 'section.slide{flex:none}';
+  doc.querySelector('head').appendChild(style);
+  return '<!doctype html>\\n' + doc.outerHTML;
+}"""
+
+
+def _inline_files(html: str) -> str:
+    """file:// fonts and pictures as data: URIs, so the HTML stands alone."""
+    import base64
+    import mimetypes
+    from urllib.parse import unquote, urlparse
+
+    def data_uri(m):
+        path = Path(unquote(urlparse(m.group(0)).path))
+        try:
+            data = path.read_bytes()
+        except OSError:
+            return m.group(0)
+        mime = {".woff2": "font/woff2"}.get(path.suffix.lower()) or mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+        return f"data:{mime};base64,{base64.b64encode(data).decode()}"
+
+    return re.sub(r"file://[^\"')\s]+", data_uri, html)
 
 
 def _clip_video(el, n, clip, out_dir: Path):
@@ -362,13 +403,26 @@ def build_caption(paper, review):
 
 
 def store(prefix: str, paths, clips, caption: str):
-    """Replace what is stored under prefix with the new cards. Returns
+    """Replace what is stored under prefix with the new cards (and the Figma
+    snapshot next to them, when there is one). Returns
     (png keys, {slide number as str: mp4 key})."""
     storage.delete_prefix(prefix)
     keys = [storage.put_file(prefix + Path(p).name, p) for p in paths]
+    snapshot = Path(paths[0]).parent / "figma.html" if paths else None
+    if snapshot and snapshot.exists():
+        storage.put(prefix + "figma.html", snapshot.read_bytes(), "text/html; charset=utf-8")
     videos = {str(n): storage.put_file(prefix + Path(p).name, p) for n, p in clips.items()}
     storage.put(prefix + "caption.txt", caption.encode("utf-8"), "text/plain; charset=utf-8")
     return keys, videos
+
+
+def drop_edits(review: dict) -> dict:
+    """The review after the cards were made again: hand edits are gone (the Figma link stays)."""
+    review = dict(review or {})
+    state = review.pop("_card_edits", None) or {}
+    if state.get("figma_url"):
+        review["_card_edits"] = {"figma_url": state["figma_url"]}
+    return review
 
 
 def render_and_store(paper: dict, review: dict):

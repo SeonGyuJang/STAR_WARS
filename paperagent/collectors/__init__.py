@@ -9,6 +9,7 @@ from .. import config
 
 _session = requests.Session()
 _session.headers["User-Agent"] = config.HTTP_USER_AGENT
+_session.headers["Accept-Encoding"] = "gzip, deflate"  # no brotli: old Brotli packages break newer urllib3
 
 
 def _request(method, url, retries=3, timeout=60, **kwargs):

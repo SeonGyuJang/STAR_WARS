@@ -9,6 +9,8 @@
     python -m paperagent cards <paper id>                      re-render card news
     python -m paperagent trending                              refresh trending panels
     python -m paperagent demo [--clear]                        add (or remove) fictional sample data
+    python -m paperagent worker [--minutes 50]                 queued dashboard jobs, then the run if due
+                                                               (the GitHub Actions worker for Vercel)
 """
 import argparse
 import logging
@@ -33,15 +35,34 @@ def main(argv=None):
     c = sub.add_parser("cards")
     c.add_argument("paper_id", type=int)
     sub.add_parser("trending")
+    w = sub.add_parser("worker")
+    w.add_argument("--minutes", type=float, default=50, help="stop taking new work after this long")
+    w.add_argument("--jobs-only", action="store_true", help="skip the scheduled run")
     d = sub.add_parser("demo")
     d.add_argument("--clear", action="store_true", help="remove the demo data instead")
     args = ap.parse_args(argv)
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    db.init_db()
+    try:
+        db.init_db()
+    except Exception as exc:
+        if exc.__class__.__name__ != "OperationalError":
+            raise
+        from . import config
+
+        reason = str(getattr(exc, "orig", exc)).splitlines()[0]
+        print(f"Cannot connect to the database: {reason}\n"
+              f"  DATABASE_URL = {config.masked_database_url()}\n"
+              "  Check the host and port (Supabase: Connect -> Session pooler), the password\n"
+              "  (without the [ ] of [YOUR-PASSWORD]) and that the database is reachable.", file=sys.stderr)
+        sys.exit(1)
 
     if args.cmd == "initdb":
         print("database ready")
+    elif args.cmd == "worker":
+        from . import jobs
+
+        print(jobs.work(budget_minutes=args.minutes, scheduled=not args.jobs_only))
     elif args.cmd == "serve":
         from . import create_app
 

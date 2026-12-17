@@ -20,7 +20,7 @@ import threading
 
 import anthropic
 
-from . import config, db, pdfs
+from . import config, db, pdfs, skills
 
 log = logging.getLogger(__name__)
 
@@ -28,6 +28,7 @@ PDF_LIMIT_BYTES = 30 * 1024 * 1024  # API request limit is 32MB incl. base64 ove
 PDF_LIMIT_PAGES = 600
 
 _client = None
+NO_BROTLI = "gzip, deflate"
 
 
 def client() -> anthropic.Anthropic:
@@ -35,7 +36,11 @@ def client() -> anthropic.Anthropic:
     if _client is None:
         # Streams send events (and pings) continuously, so a 3-minute silence means
         # the connection is stuck: fail and retry instead of waiting forever.
-        _client = anthropic.Anthropic(max_retries=2, timeout=anthropic.Timeout(900, connect=20, read=180))
+        # Ask for gzip/deflate only: with an old Brotli package installed (brotlicffi < 1.2,
+        # brotli < 1.2) the HTTP client fails on brotli-compressed responses ("decompress()
+        # got an unexpected keyword argument 'output_buffer_limit'").
+        _client = anthropic.Anthropic(max_retries=2, timeout=anthropic.Timeout(900, connect=20, read=180),
+                                      default_headers={"Accept-Encoding": NO_BROTLI})
     return _client
 
 
@@ -186,8 +191,10 @@ def _supports_fallback(model: str) -> bool:
 
 
 def _call(stage: str, model: str, system: str, content, schema: dict, effort: str, max_tokens: int,
-          meter: CostMeter | None = None) -> dict:
-    """Streamed request with a JSON-schema constrained answer."""
+          meter: CostMeter | None = None, skill: str | None = None) -> dict:
+    """Streamed request with a JSON-schema constrained answer. `skill` names the
+    reading skill stage (skills.STAGES) whose rules are added to the system prompt."""
+    system = skills.apply(skill or stage, system)
     kwargs = dict(
         model=model,
         max_tokens=max_tokens,
@@ -637,7 +644,7 @@ def screen_tech(items, batch_size: int = 30, meter: CostMeter | None = None):
         )
         data = _call("screen", config.SCREEN_MODEL, TECH_SCREEN_SYSTEM,
                      f"Rate each of the {len(batch)} items below (use the bracketed index).\n\n{listing}",
-                     TECH_SCREEN_SCHEMA, effort="low", max_tokens=8000, meter=meter)
+                     TECH_SCREEN_SCHEMA, effort="low", max_tokens=8000, meter=meter, skill="tech_screen")
         for r in data["results"]:
             if 0 <= r["index"] < len(batch):
                 out[batch[r["index"]]["id"]] = (max(0.0, min(10.0, float(r["interest"]))), r["reason"])
@@ -720,6 +727,6 @@ def write_tech(item: dict, context: dict, meter: CostMeter | None = None) -> dic
         f"Material (the news summary and every original behind it):\n{context.get('text') or '(none)'}\n\nWrite every field."
     )
     data = _call("write", config.WRITER_MODEL, TECH_SYSTEM, prompt, TECH_SCHEMA,
-                 effort=config.WRITER_EFFORT, max_tokens=16000, meter=meter)
+                 effort=config.WRITER_EFFORT, max_tokens=16000, meter=meter, skill="tech_write")
     data["_models"] = {"screen": config.SCREEN_MODEL, "write": config.WRITER_MODEL}
     return data

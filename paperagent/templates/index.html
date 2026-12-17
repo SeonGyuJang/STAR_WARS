@@ -46,7 +46,7 @@
       <div class="card empty">
         {% if filters.source %}
         <h3>이 출처에서 리뷰한 논문이 아직 없습니다</h3>
-        <p>모은 논문은 관련도 순으로 읽습니다. <a href="{{ url_for('web.queue', source=filters.source.id) }}">대기열에서 이 출처의 논문</a>을 확인해 보세요.</p>
+        <p>모은 논문은 관련도 순으로 읽습니다.{% if is_admin %} <a href="{{ url_for('web.queue', source=filters.source.id) }}">대기열에서 이 출처의 논문</a>을 확인해 보세요.{% endif %}</p>
         {% elif filters.q or filters.keyword or filters.days %}
         <h3>조건에 맞는 논문이 없습니다</h3>
         <p>검색어나 필터를 바꿔 보세요.</p>
@@ -75,6 +75,7 @@
       {% endfor %}
     </section>
     {% endif %}
+    {% if is_admin %}
     <section class="card">
       <div class="side-h"><h3>오늘 화제인 논문</h3><a href="{{ url_for('web.trending_view') }}#hf">더 보기</a></div>
       {% for t in hf %}
@@ -87,6 +88,7 @@
         <a class="mini" href="{{ t.url }}" target="_blank" rel="noopener"><span class="n">+{{ t.this_year }}</span><span>{{ t.title }}</span></a>
       {% else %}<p class="small muted">다음 실행 때 채워집니다.</p>{% endfor %}
     </section>
+    {% endif %}
     <section class="card">
       <div class="side-h"><h3>출처별 논문</h3>{% if is_admin %}<a href="{{ url_for('web.settings') }}#sources">편집</a>{% endif %}</div>
       <ul class="kw-vlist collapsed" data-kw-list>

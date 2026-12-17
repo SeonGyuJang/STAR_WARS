@@ -7,8 +7,6 @@ On Heroku the same check runs from the Heroku Scheduler add-on instead
 import logging
 from datetime import datetime, timedelta
 
-from apscheduler.schedulers.background import BackgroundScheduler
-
 from . import db, pipeline
 
 log = logging.getLogger(__name__)
@@ -22,6 +20,8 @@ def _tick():
 
 
 def start():
+    from apscheduler.schedulers.background import BackgroundScheduler
+
     global _scheduler
     if _scheduler is not None:
         return _scheduler

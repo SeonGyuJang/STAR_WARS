@@ -8,7 +8,7 @@ from pathlib import Path
 
 import anthropic
 
-from . import agent, cardnews, config, db, pdfs, storage, technews
+from . import agent, cardnews, config, db, jobs, pdfs, storage, technews
 from .collectors import arxiv, match_keywords, openalex, short_error, trending, venues
 
 log = logging.getLogger(__name__)
@@ -280,7 +280,7 @@ def _spent(exc, say):
 def rerender_cards(paper_id: int):
     paper = db.get_paper(paper_id)
     keys, videos = cardnews.render_and_store(paper, paper["review"])
-    db.update_paper(paper_id, card_paths=keys, card_videos=videos)
+    db.update_paper(paper_id, card_paths=keys, card_videos=videos, review=cardnews.drop_edits(paper["review"]))
     return keys
 
 
@@ -489,10 +489,13 @@ def refresh_trending_only(say=log.info):
 
 
 def run_in_background(trigger="manual", paper_ids=None, tech_only=False, tech_ids=None, tech_days=None) -> bool:
-    if is_running():
-        return False
     kwargs = {"trigger": trigger, "paper_ids": paper_ids, "tech_only": tech_only, "tech_ids": tech_ids}
     if tech_days:
         kwargs["tech_days"] = tech_days
+    if jobs.remote():  # the worker runs it (after any run going now)
+        jobs.request("run", **kwargs)
+        return True
+    if is_running():
+        return False
     threading.Thread(target=run, kwargs=kwargs, daemon=True).start()
     return True

@@ -227,8 +227,7 @@ def test_tech_settings_and_manual_pick(fresh_db):
 
     visitor = app.test_client()
     visitor.environ_base["REMOTE_ADDR"] = "10.0.0.9"
-    page = visitor.get("/queue?kind=tech").get_data(as_text=True)
-    assert "Skipped but good" in page and 'name="item_id"' not in page  # visitors see the queue, not the controls
+    assert visitor.get("/queue?kind=tech").status_code == 302  # the queue is for the admin
     assert visitor.post("/queue/tech", data={"_csrf": token, "item_id": str(tid)}).status_code in (302, 400)
 
 

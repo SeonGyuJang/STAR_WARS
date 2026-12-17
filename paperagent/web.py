@@ -3,6 +3,7 @@ import hmac
 import io
 import re
 import secrets
+import logging
 import threading
 from datetime import date, datetime, timedelta, timezone
 from functools import wraps
@@ -10,10 +11,13 @@ from functools import wraps
 from flask import (Blueprint, abort, flash, jsonify, redirect, render_template, request, send_file, session,
                    url_for)
 
-from . import agent, cardnews, config, db, pdfs, pipeline, scheduler, storage, technews
+from . import agent, cardedit, cardnews, config, db, jobs, pdfs, pipeline, scheduler, skills, storage, technews
 from .collectors import arxiv as arxiv_collector
+from .collectors import short_error
 from .collectors import tech as tech_sources
 from .collectors import venues
+
+log = logging.getLogger(__name__)
 
 bp = Blueprint("web", __name__)
 
@@ -53,6 +57,35 @@ def csrf_token():
     return session["_csrf"]
 
 
+# What visitors may open: the lists and the finished write-ups, with the card
+# images, clips and figures those pages show. Everything else (trends, queue,
+# settings, runs, downloads, APIs, and any route added later) is for the admin.
+PUBLIC_ENDPOINTS = {
+    "web.index", "web.paper_detail", "web.tech_index", "web.tech_detail",
+    "web.file_card", "web.file_card_video", "web.file_tech_card", "web.file_tech_video", "web.file_figure",
+    "web.login", "web.logout", "web.healthz", "static",
+}
+# Claude Code (with the Figma MCP server) sends edited cards with the API token.
+TOKEN_ENDPOINTS = {"web.api_card_edit_info", "web.api_card_put", "web.card_figma_html"}
+
+
+def api_token_ok() -> bool:
+    got = request.headers.get("Authorization", "")
+    return bool(config.ADMIN_API_TOKEN) and got.startswith("Bearer ") and hmac.compare_digest(got[7:], config.ADMIN_API_TOKEN)
+
+
+@bp.before_app_request
+def visitors_see_write_ups_only():
+    if request.endpoint in PUBLIC_ENDPOINTS or request.endpoint is None or is_admin():
+        return None
+    if request.endpoint in TOKEN_ENDPOINTS and api_token_ok():
+        return None
+    if request.path.startswith("/api/"):
+        abort(403)
+    flash("관리자 로그인이 필요합니다.", "warn")
+    return redirect(url_for("web.login", next=request.path if request.method == "GET" else None))
+
+
 @bp.before_app_request
 def check_csrf():
     if request.method == "POST":
@@ -69,6 +102,7 @@ def inject_globals():
         "csrf_token": csrf_token,
         "is_admin": is_admin(),
         "admin_enabled": bool(config.ADMIN_PASSWORD),
+        "on_vercel": config.ON_VERCEL,
         "running": pipeline.is_running(),
         "api": agent.api_status(),
         "tech_tiles": cardnews.tech_tiles,
@@ -155,6 +189,12 @@ def to_local(value, fmt="%Y-%m-%d %H:%M"):
     return value.astimezone(config.TIMEZONE).strftime(fmt)
 
 
+@bp.route("/healthz")
+def healthz():
+    """For the host's health check (Fly.io): the app answers."""
+    return "ok", 200, {"Content-Type": "text/plain"}
+
+
 @bp.route("/login", methods=["GET", "POST"])
 def login():
     if request.method == "POST":
@@ -212,19 +252,21 @@ def index():
 @bp.route("/paper/<int:paper_id>")
 def paper_detail(paper_id):
     p = db.get_paper(paper_id)
-    if not p:
+    if not p or (p["status"] != "done" and not is_admin()):  # visitors see finished reviews only
         abort(404)
     caption = None
     if p["status"] == "done" and p.get("review"):
         caption = cardnews.build_caption(p, p["review"])
     figures = [f for f in (p.get("review") or {}).get("_figures", []) if f.get("key")]
     return render_template("paper.html", p=p, r=p.get("review") or {}, caption=caption, figures=figures,
-                           share_url=request.url, slides=_slides("paper", p), rendering=_render_state(("paper", paper_id)))
+                           share_url=request.url, slides=_slides("paper", p), rendering=_render_state(("paper", paper_id)),
+                           editor=_card_editor("paper", p) if is_admin() and p.get("card_paths") else None)
 
 
 def _slides(kind, item):
     """[{png, mp4, n}] for the card carousel (mp4 for the video slide)."""
     videos = item.get("card_videos") or {}
+    version = cardedit.edits(item).get("at")  # edited cards get new URLs (the images are cached for a day)
     out = []
     for n in range(1, len(item.get("card_paths") or []) + 1):
         if kind == "paper":
@@ -233,8 +275,16 @@ def _slides(kind, item):
         else:
             png = url_for("web.file_tech_card", item_id=item["id"], n=n)
             mp4 = url_for("web.file_tech_video", item_id=item["id"], n=n) if str(n) in videos else None
-        out.append({"n": n, "png": png, "mp4": mp4})
+        out.append({"n": n, "png": f"{png}?v={version}" if version else png, "mp4": mp4})
     return out
+
+
+def _card_editor(kind, item):
+    """What the admin's card-editing block needs."""
+    pre = cardedit.prefix(kind, item["id"])
+    return {"kind": kind, "id": item["id"], "edits": cardedit.edits(item),
+            "has_figma_html": storage.exists(pre + "figma.html"), "figma_token": bool(config.FIGMA_TOKEN),
+            "api_token": bool(config.ADMIN_API_TOKEN)}
 
 
 # --- TECH posts -----------------------------------------------------------------
@@ -265,9 +315,12 @@ def tech_index():
 @bp.route("/tech/<int:item_id>")
 def tech_detail(item_id):
     t = db.get_tech(item_id) or abort(404)
+    if t["status"] != "done" and not is_admin():
+        abort(404)
     r = t.get("review") or {}
     caption = technews.build_caption(t, r) if t["status"] == "done" and r.get("caption") else None
     return render_template("tech_item.html", t=t, r=r, caption=caption, slides=_slides("tech", t), share_url=request.url,
+                           editor=_card_editor("tech", t) if is_admin() and t.get("card_paths") else None,
                            rendering=_render_state(("tech", item_id)),
                            tiles=cardnews.tech_tiles(t), source=tech_sources.SOURCES.get(t["source"], {}))
 
@@ -280,7 +333,7 @@ def tech_run():
     days = min(max(days, 1), 30) if days else None  # this run only; empty = the setting
     if not _api_ready_or_flash():
         return redirect(request.referrer or url_for("web.tech_index"))
-    if pipeline.run_in_background("manual", tech_only=True, tech_ids=ids or None, tech_days=days):
+    if _start("manual", tech_only=True, tech_ids=ids or None, tech_days=days):
         span = f"최근 {days}일" if days else f"최근 {db.pipeline_settings()['tech_lookback_days']}일"
         flash(f"선택한 {len(ids)}개로 테크 카드뉴스를 만드는 중입니다." if ids else
               f"{span} 테크 소식을 모아 카드뉴스를 만드는 중입니다. 오른쪽 위 진행 상황에서 볼 수 있어요.", "ok")
@@ -297,7 +350,7 @@ def tech_reprocess(item_id):
         abort(404)
     if not _api_ready_or_flash():
         return redirect(url_for("web.tech_detail", item_id=item_id))
-    if pipeline.run_in_background("manual", tech_only=True, tech_ids=[item_id]):
+    if _start("manual", tech_only=True, tech_ids=[item_id]):
         flash("이 소식을 원문부터 다시 읽고 있습니다. 1~2분 뒤 새로고침해 주세요.", "ok")
     else:
         db.queue_tech([item_id])
@@ -333,8 +386,7 @@ def file_tech_zip(item_id):
     if not t or not t.get("card_paths"):
         abort(404)
     data = cardnews.zip_cards(f"tech/{item_id}/cards/", t["card_paths"], t.get("card_videos"))
-    return send_file(io.BytesIO(data), mimetype="application/zip", as_attachment=True,
-                     download_name=f"technews-{cardnews.slug(t['title'])}.zip")
+    return _send_zip(data, f"technews-{cardnews.slug(t['title'])}.zip")
 
 
 @bp.route("/trending")
@@ -451,7 +503,7 @@ def queue_tech_pick():
         return redirect(back)
     n = db.queue_tech(ids)
     if when == "now" and _api_ready_or_flash():
-        if pipeline.run_in_background("manual", tech_only=True, tech_ids=ids):
+        if _start("manual", tech_only=True, tech_ids=ids):
             flash(f"선택한 {n}개로 테크 카드뉴스를 만들기 시작했습니다. 오른쪽 위에서 진행 상황을 볼 수 있어요.", "ok")
         else:
             flash(f"다른 실행이 진행 중이라 {n}개를 맨 앞에 넣었습니다. 다음 실행 때 가장 먼저 만듭니다.", "warn")
@@ -483,7 +535,7 @@ def queue_read():
         return redirect(url_for("web.queue"))
     n = db.queue_papers(ids)
     if request.form.get("when") == "now" and _api_ready_or_flash():
-        if pipeline.run_in_background("manual", paper_ids=ids):
+        if _start("manual", paper_ids=ids):
             flash(f"선택한 {n}편을 지금 읽기 시작했습니다. 몇 분 뒤 새로고침해 주세요.", "ok")
         else:
             flash(f"다른 실행이 진행 중이라 {n}편을 대기열 맨 앞에 넣었습니다. 다음 실행 때 가장 먼저 읽습니다.", "warn")
@@ -494,7 +546,34 @@ def queue_read():
 
 # --- files --------------------------------------------------------------------
 
+def _signed_redirect(key, download_name=None, as_attachment=False):
+    """Supabase: send big files (videos, ZIPs) straight from storage - a Vercel
+    function cannot answer with more than 4.5 MB."""
+    link = storage.signed_url(key)
+    if not link:
+        return None
+    if as_attachment and download_name:
+        from urllib.parse import quote
+
+        link += ("&" if "?" in link else "?") + "download=" + quote(download_name)
+    return redirect(link)
+
+
+def _send_zip(data: bytes, name: str):
+    if config.STORAGE_BACKEND == "supabase":
+        key = f"exports/{name}"
+        storage.put(key, data, "application/zip")
+        resp = _signed_redirect(key, name, as_attachment=True)
+        if resp:
+            return resp
+    return send_file(io.BytesIO(data), mimetype="application/zip", as_attachment=True, download_name=name)
+
+
 def _send_stored(key: str, download_name=None, as_attachment=False):
+    if config.STORAGE_BACKEND == "supabase" and key.endswith((".mp4", ".zip")):
+        resp = _signed_redirect(key, download_name or key.rsplit("/", 1)[-1], as_attachment)
+        if resp:
+            return resp
     item = storage.get(key)
     if item is None:
         abort(404)
@@ -525,8 +604,109 @@ def file_cards_zip(paper_id):
     if not p or not p.get("card_paths"):
         abort(404)
     data = cardnews.zip_cards(f"cards/{paper_id}/", p["card_paths"], p.get("card_videos"))
-    return send_file(io.BytesIO(data), mimetype="application/zip", as_attachment=True,
-                     download_name=f"cardnews-{cardnews.slug(p['title'])}.zip")
+    return _send_zip(data, f"cardnews-{cardnews.slug(p['title'])}.zip")
+
+
+# --- card editing (admin) ----------------------------------------------------------
+
+def _card_back(kind, item_id):
+    return redirect((url_for("web.paper_detail", paper_id=item_id) if kind == "paper"
+                     else url_for("web.tech_detail", item_id=item_id)) + "#cards")
+
+
+def _kind_or_404(kind):
+    if kind not in ("paper", "tech"):
+        abort(404)
+
+
+@bp.route("/admin/cards/<kind>/<int:item_id>/figma.html")
+def card_figma_html(kind, item_id):
+    """The laid-out cards as one static HTML file, for the Figma MCP server (html_to_figma)."""
+    _kind_or_404(kind)
+    data = cardedit.figma_html(kind, item_id)
+    if data is None:
+        abort(404, "No Figma copy of these cards yet: make the cards again once.")
+    return send_file(io.BytesIO(data), mimetype="text/html", as_attachment=request.args.get("dl") == "1",
+                     download_name=f"{kind}{item_id}-cards-figma.html", max_age=0)
+
+
+@bp.route("/admin/cards/<kind>/<int:item_id>/upload", methods=["POST"])
+@admin_required
+def card_upload(kind, item_id):
+    """Edited card images from the dashboard: file names give the card numbers (card_03.png), or one file and a number."""
+    _kind_or_404(kind)
+    files = [f for f in request.files.getlist("images") if f and f.filename]
+    try:
+        if not files:
+            raise cardedit.EditError("올릴 이미지를 골라 주세요.")
+        total = len(cardedit.get_item(kind, item_id)["card_paths"])
+        number = request.form.get("number", type=int)
+        if number and len(files) == 1:
+            images = {number: files[0].read()}
+        else:
+            found = cardedit.numbers_from_names([f.filename for f in files], total)
+            if len(found) != len(files):
+                raise cardedit.EditError("파일 이름에 카드 번호를 넣어 주세요 (예: card_03.png). 한 장만 올릴 때는 번호를 고를 수 있어요.")
+            images = {found[i]: f.read() for i, f in enumerate(files)}
+        done = cardedit.replace(kind, item_id, images, source="upload")
+        flash(f"카드 {', '.join(map(str, done))}번을 올린 이미지로 바꿨습니다.", "ok")
+    except cardedit.EditError as exc:
+        flash(str(exc), "error")
+    return _card_back(kind, item_id)
+
+
+@bp.route("/admin/cards/<kind>/<int:item_id>/figma-import", methods=["POST"])
+@admin_required
+def card_figma_import(kind, item_id):
+    _kind_or_404(kind)
+    try:
+        done = cardedit.import_figma(kind, item_id, request.form.get("figma_url", "").strip())
+        flash(f"Figma에서 카드 {', '.join(map(str, done))}번을 가져왔습니다.", "ok")
+    except cardedit.EditError as exc:
+        flash(str(exc), "error")
+    except Exception as exc:
+        log.warning("Figma import failed: %s", exc)
+        flash(f"Figma에서 가져오지 못했습니다: {short_error(exc)}", "error")
+    return _card_back(kind, item_id)
+
+
+@bp.route("/admin/cards/<kind>/<int:item_id>/restore", methods=["POST"])
+@admin_required
+def card_restore(kind, item_id):
+    _kind_or_404(kind)
+    try:
+        n = cardedit.restore(kind, item_id)
+        flash(f"카드 {n}장을 원래대로 되돌렸습니다.", "ok")
+    except cardedit.EditError as exc:
+        flash(str(exc), "error")
+    return _card_back(kind, item_id)
+
+
+@bp.route("/api/admin/cards/<kind>/<int:item_id>")
+def api_card_edit_info(kind, item_id):
+    """For Claude Code: the post, its card count and where to get the Figma HTML."""
+    _kind_or_404(kind)
+    try:
+        item = cardedit.get_item(kind, item_id)
+    except cardedit.EditError as exc:
+        return jsonify({"error": str(exc)}), 404
+    title = (item.get("review") or {}).get("title_ko") or item.get("title")
+    return jsonify({"kind": kind, "id": item_id, "title": title, "cards": len(item["card_paths"]),
+                    "figma_html": url_for("web.card_figma_html", kind=kind, item_id=item_id, _external=True)
+                    if cardedit.figma_html(kind, item_id) is not None else None,
+                    "card_size": list(cardedit.CARD_SIZE), "edits": cardedit.edits(item)})
+
+
+@bp.route("/api/admin/cards/<kind>/<int:item_id>/<int:n>", methods=["PUT"])
+def api_card_put(kind, item_id, n):
+    """For Claude Code: replace card n with the PNG/JPG in the request body (?figma_url= to remember the file)."""
+    _kind_or_404(kind)
+    try:
+        done = cardedit.replace(kind, item_id, {n: request.get_data()}, source="api",
+                                figma_url=request.args.get("figma_url") or None)
+    except cardedit.EditError as exc:
+        return jsonify({"error": str(exc)}), 400
+    return jsonify({"replaced": done})
 
 
 @bp.route("/files/figure/<int:paper_id>/<name>")
@@ -551,6 +731,9 @@ def settings():
         type_label=venues.TYPE_LABEL,
         tech_source_list=tech_sources.SOURCES,
         tech_counts=db.tech_counts(),
+        reading_skills=skills.active(),
+        worker={"remote": jobs.remote(), "dispatch": bool(config.GITHUB_DISPATCH_TOKEN), "repo": config.GITHUB_REPO,
+                "workflow": config.WORKER_WORKFLOW, "jobs": db.recent_jobs(8) if jobs.remote() else []},
         settings=db.pipeline_settings(),
         runs=db.recent_runs(8),
         next_run=scheduler.next_run(),
@@ -582,7 +765,10 @@ def trending_refresh():
     if pipeline.is_running():
         flash("다른 실행이 진행 중입니다. 끝나면 트렌드도 함께 갱신됩니다.", "warn")
     else:
-        threading.Thread(target=pipeline.refresh_trending_only, daemon=True).start()
+        if jobs.remote():
+            jobs.request("trending")
+        else:
+            threading.Thread(target=pipeline.refresh_trending_only, daemon=True).start()
         flash("트렌드를 갱신하고 있습니다. 1~2분 뒤 새로고침해 주세요.", "ok")
     return redirect(url_for("web.trending_view"))
 
@@ -741,7 +927,7 @@ def save_tech_settings():
 @admin_required
 def run_now():
     api_ok = agent.api_status().get("ok")
-    if pipeline.run_in_background("manual"):
+    if _start("manual"):
         if api_ok:
             flash("실행을 시작했습니다. 오른쪽 위 '논문 읽는 중'을 누르면 진행 상황을 볼 수 있어요.", "ok")
         else:
@@ -776,7 +962,7 @@ def add_paper():
         return redirect(request.referrer or url_for("web.settings"))
     if not _api_ready_or_flash():
         return redirect(url_for("web.paper_detail", paper_id=pid))
-    if pipeline.run_in_background("manual", paper_ids=[pid]):
+    if _start("manual", paper_ids=[pid]):
         flash("논문을 읽기 시작했습니다. 몇 분 뒤 새로고침해 주세요.", "ok")
     else:
         flash("다른 실행이 진행 중입니다. 논문은 대기열에 추가되어 다음 실행 때 읽습니다.", "warn")
@@ -807,7 +993,7 @@ def upload_pdf():
         return redirect(url_for("web.settings") + "#upload")
     if not _api_ready_or_flash():
         flash(f"{len(added)}편을 대기열 맨 앞에 넣었습니다. API를 확인하면 다음 실행 때 읽습니다.", "warn")
-    elif pipeline.run_in_background("manual", paper_ids=added):
+    elif _start("manual", paper_ids=added):
         flash(f"{len(added)}편을 올렸습니다. 관련도 판단 → 정독 → 평가 → 카드뉴스 순서로 진행합니다. "
               "오른쪽 위 '논문 읽는 중'을 누르면 진행 상황을 볼 수 있어요.", "ok")
     else:
@@ -838,7 +1024,7 @@ def reprocess(paper_id):
         abort(404)
     if not _api_ready_or_flash():
         return redirect(request.referrer or url_for("web.paper_detail", paper_id=paper_id))
-    if pipeline.run_in_background("manual", paper_ids=[paper_id]):
+    if _start("manual", paper_ids=[paper_id]):
         flash("AI가 이 논문을 읽기 시작했습니다. 몇 분 뒤 새로고침해 주세요.", "ok")
     else:
         db.queue_papers([paper_id])
@@ -854,7 +1040,20 @@ _render_errors = {}
 _render_lock = threading.Lock()
 
 
+def _start(*args, **kwargs) -> bool:
+    """Start a run here, or queue it for the worker (remote mode) and say so."""
+    started = pipeline.run_in_background(*args, **kwargs)
+    if started and jobs.remote():
+        flash("작업 서버에 요청했습니다. 작업 서버가 다음에 돌 때 처리하고, 진행 상황은 실행 콘솔에서 볼 수 있어요.", "ok")
+    return started
+
+
 def _render_in_background(key, fn, item_id) -> bool:
+    if jobs.remote():  # the worker makes the cards
+        if jobs.pending("rerender", kind=key[0], id=item_id):
+            return False
+        jobs.request("rerender", kind=key[0], id=item_id)
+        return True
     with _render_lock:
         if key in _rendering:
             return False
@@ -875,6 +1074,13 @@ def _render_in_background(key, fn, item_id) -> bool:
 
 def _render_state(key):
     """(being made now?, last error) for a post's cards; the error is shown once."""
+    if jobs.remote():
+        busy = jobs.pending("rerender", kind=key[0], id=key[1])
+        err = None if busy else jobs.failed("rerender", kind=key[0], id=key[1])
+        if err and session.get("render_error_shown") != f"{key}:{err[:40]}":
+            session["render_error_shown"] = f"{key}:{err[:40]}"
+            flash(f"카드뉴스 생성 실패: {err[:300]}", "error")
+        return busy
     err = _render_errors.pop(key, None)
     if err:
         flash(f"카드뉴스 생성 실패: {err}", "error")

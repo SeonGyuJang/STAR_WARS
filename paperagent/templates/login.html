@@ -12,7 +12,7 @@
   </form>
   {% else %}
   <p class="note">관리자 비밀번호가 설정되지 않았습니다. 서버의 환경 변수 <code>ADMIN_PASSWORD</code>를 설정한 뒤 다시 시도해 주세요.
-    (Heroku: <code>heroku config:set ADMIN_PASSWORD=...</code>)</p>
+    (Fly.io: <code>fly secrets set ADMIN_PASSWORD=...</code>)</p>
   {% endif %}
 </section>
 {% endblock %}

@@ -43,11 +43,14 @@ def test_force_stop_frees_a_stuck_run(fresh_db):
             run = db.active_run()
             visitor = create_app(start_scheduler=False).test_client()
             visitor.environ_base["REMOTE_ADDR"] = "10.0.0.9"
-            live = visitor.get("/api/run/live").get_json()
+            assert visitor.get("/api/run/live").status_code == 403  # the run console is for the admin
+            admin = create_app(start_scheduler=False).test_client()
+            admin.environ_base["REMOTE_ADDR"] = "127.0.0.1"
+            live = admin.get("/api/run/live").get_json()
             assert live["running"] and live["run"]["progress"]["phase"] == "read"
             assert live["run"]["progress"]["stage"] == "평가 중" and live["run"]["progress"]["current"] == a
             assert [x["id"] for x in live["run"]["progress"]["targets"]] == [a, b]
-            assert "log" not in live["run"]  # visitors get progress only
+            assert "log" in live["run"]
 
             c, token = _admin()
             assert c.get("/api/run/live").get_json()["run"]["log"]  # the admin sees the console log

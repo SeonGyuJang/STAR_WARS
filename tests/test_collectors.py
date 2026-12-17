@@ -150,3 +150,19 @@ def test_short_error_messages():
     resp = requests.Response()
     resp.status_code, resp.url = 429, "https://export.arxiv.org/api/query?search_query=very-long"
     assert short_error(requests.HTTPError("429", response=resp)) == "HTTP 429 (export.arxiv.org)"
+
+
+def test_no_brotli_is_asked_for():
+    """An old Brotli package (brotlicffi < 1.2) makes the HTTP clients fail on brotli-compressed responses
+    ("decompress() got an unexpected keyword argument 'output_buffer_limit'"): gzip/deflate only."""
+    from paperagent import agent, collectors
+    from paperagent.collectors import tech
+
+    assert "br" not in collectors._session.headers["Accept-Encoding"]
+    assert "br" not in tech.BROWSER_HEADERS["Accept-Encoding"]
+    agent._client = None
+    try:
+        c = agent.client()
+        assert c.default_headers["Accept-Encoding"] == "gzip, deflate"
+    finally:
+        agent._client = None

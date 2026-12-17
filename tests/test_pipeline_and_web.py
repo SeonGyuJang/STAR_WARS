@@ -493,7 +493,76 @@ def test_pages_survive_incomplete_data(fresh_db):
     for addr in ("127.0.0.1", "10.0.0.9"):
         c = app.test_client()
         c.environ_base["REMOTE_ADDR"] = addr
-        paths = ["/", "/?sort=score", "/tech", "/tech?sort=interest", "/queue", "/queue?kind=tech", "/trending"]
+        paths = ["/", "/?sort=score", "/tech", "/tech?sort=interest"]
         paths += [f"/paper/{i}" for i in ids] + [f"/tech/{t}" for t in tids]
+        if addr == "127.0.0.1":
+            paths += ["/queue", "/queue?kind=tech", "/trending"]
         for path in paths:
             assert c.get(path).status_code == 200, (addr, path)
+
+
+def test_reading_skills_go_into_every_stage(monkeypatch):
+    """Each Claude stage gets its skill's ground rules and its own stage guide; turning skills off leaves the prompt as is."""
+    from paperagent import agent, config, skills
+
+    seen = {}
+
+    def fake_stream(model, kwargs):
+        seen["system"] = kwargs["system"]
+        return SimpleNamespace(content=[SimpleNamespace(type="text", text='{"results": []}')], stop_reason="end_turn",
+                               stop_details=None, usage=SimpleNamespace(input_tokens=1, output_tokens=1,
+                                                                        cache_creation_input_tokens=0, cache_read_input_tokens=0),
+                               model=model)
+
+    monkeypatch.setattr(agent, "_stream", fake_stream)
+    monkeypatch.setattr(agent, "ensure_api", lambda: None)
+    agent._call("judge", "m", "JUDGE RULES", "x", {"type": "object"}, effort="low", max_tokens=10)
+    assert seen["system"].startswith("JUDGE RULES") and 'skill name="paper-review" stage="judging"' in seen["system"]
+    assert "Numbers are copied, not rewritten" in seen["system"] and "methodology_score - can we trust" in seen["system"]
+    agent._call("screen", "m", "TECH", "x", {"type": "object"}, effort="low", max_tokens=10, skill="tech_screen")
+    assert 'skill name="tech-explainer" stage="screening"' in seen["system"] and "The original is the source of truth" in seen["system"]
+    monkeypatch.setattr(config, "SKILLS_ENABLED", False)
+    agent._call("judge", "m", "JUDGE RULES", "x", {"type": "object"}, effort="low", max_tokens=10)
+    assert seen["system"] == "JUDGE RULES"
+    monkeypatch.setattr(config, "SKILLS_ENABLED", True)
+    for key, (name, stage) in skills.STAGES.items():  # every stage has its guide on disk
+        assert (skills.SKILLS_DIR / name / "references" / f"{stage}.md").exists(), key
+    assert {s["name"] for s in skills.active()} == {"paper-review", "tech-explainer"}
+    assert skills.meta("paper-review")["name"] == "paper-review"
+
+
+def test_visitors_reach_only_the_lists_and_finished_write_ups(fresh_db, monkeypatch):
+    from paperagent import config, create_app
+
+    db = fresh_db
+    monkeypatch.setattr(config, "ADMIN_PASSWORD", "pw")
+    db.insert_paper({"uid": "arxiv:done", "source_kind": "arxiv", "title": "Done paper", "abstract": "a", "authors": []})
+    db.insert_paper({"uid": "arxiv:queued", "source_kind": "arxiv", "title": "Queued paper", "abstract": "a", "authors": []})
+    done, queued = db.get_paper_by_uid("arxiv:done")["id"], db.get_paper_by_uid("arxiv:queued")["id"]
+    db.update_paper(done, status="done", review={"title_ko": "끝난 리뷰", "one_liner": "한 줄", "tldr": "요약"}, reviewed_at=db.now_iso())
+    db.update_paper(queued, status="screened")
+    db.insert_tech({"uid": "hn:done", "source": "hn", "title": "Done tech", "url": "https://x", "meta": {}})
+    db.insert_tech({"uid": "hn:new", "source": "hn", "title": "New tech", "url": "https://x", "meta": {}})
+    tdone, tnew = db.get_tech_by_uid("hn:done")["id"], db.get_tech_by_uid("hn:new")["id"]
+    db.update_tech(tdone, status="done", review={"title_ko": "테크", "one_liner": "한 줄", "summary": "요약", "caption": "c"})
+
+    app = create_app(start_scheduler=False)
+    v = app.test_client()
+    for path in ("/", "/tech", f"/paper/{done}", f"/tech/{tdone}"):
+        assert v.get(path).status_code == 200, path
+    for path in (f"/paper/{queued}", f"/tech/{tnew}"):  # not finished: not public
+        assert v.get(path).status_code == 404, path
+    for path in ("/trending", "/queue", "/queue?kind=tech", "/settings", f"/files/cards/{done}.zip", f"/files/tech/{tdone}/cards.zip"):
+        r = v.get(path)
+        assert r.status_code == 302 and "/login" in r.headers["Location"], path
+    for path in ("/api/run/live", "/api/status", "/api/papers"):
+        assert v.get(path).status_code == 403, path
+    home = v.get("/").get_data(as_text=True)
+    assert 'href="/trending"' not in home and 'href="/queue"' not in home and 'href="/settings"' not in home
+    assert 'id="console"' not in home and "관리자 로그인" in home
+    # the admin sees everything
+    token = _csrf(v)
+    v.post("/login", data={"password": "pw", "_csrf": token})
+    for path in ("/trending", "/queue", "/settings", f"/paper/{queued}", f"/tech/{tnew}"):
+        assert v.get(path).status_code == 200, path
+    assert 'href="/trending"' in v.get("/").get_data(as_text=True)
