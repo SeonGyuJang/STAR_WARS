@@ -89,7 +89,7 @@ fly deploy
 
 ## 5. 카드뉴스를 Figma에서 고치기 (선택)
 
-1. **Claude Code에 Figma 연결:** 저장소의 `.mcp.json`에 Figma MCP 원격 서버가 들어 있습니다. Claude Code에서 `/mcp`로 Figma에 로그인합니다. Figma 파일에 쓰려면 Full seat가 필요합니다.
+1. **Claude Code에 Figma 연결:** 저장소의 `.mcp.json`에 Figma MCP 원격 서버가 들어 있습니다. Claude Code에서 `/mcp`로 Figma에 로그인합니다. Starter 플랜(View seat)은 Figma MCP 호출이 한 달 20회로 제한되고, 카드 보내기 한 번에 1회가 쓰입니다. 시연이나 잦은 편집에는 유료 플랜의 Full 또는 Dev seat가 필요합니다.
 2. **토큰:** 서버와 내 컴퓨터에 같은 토큰을 넣습니다. 저장소 폴더에서 아래를 한 번 실행하면 둘 다 들어가고, 토큰은 화면에 나오지 않습니다.
    ```bash
    TOKEN=$(python3 -c "import secrets; print(secrets.token_urlsafe(32))")
@@ -99,7 +99,7 @@ fly deploy
    ```
    `.env`는 git에 올라가지 않습니다. Claude Code는 `scripts/starwars_cards.py`로 이 값을 매번 읽으므로 **다시 시작할 필요가 없습니다.** `python3 scripts/starwars_cards.py check`로 연결을 확인할 수 있습니다.
    `FIGMA_TOKEN`(Figma **Settings → Security → Personal access tokens**, `file_content:read`)은 서버에만 넣습니다: `fly secrets set FIGMA_TOKEN=...`
-3. **Figma로 보내기:** Claude Code에서 `/card-news-figma paper 12`처럼 실행하면 카드가 Figma 프레임(card_01 …)으로 만들어집니다.
+3. **Figma로 보내기:** Claude Code에서 `/card-news-figma paper 12`처럼 실행하면 카드가 새 Figma 파일의 프레임(card_01 …)으로 만들어지고, 바로 편집할 수 있는 Figma 링크가 나옵니다. `.env`에 `STARWARS_URL`이 없으면 `fly.toml`의 앱 이름으로 주소를 정합니다.
 4. **가져오기:** Figma에서 고친 뒤, 논문 페이지의 **카드 직접 편집 → Figma에서 가져오기**에 파일 주소를 넣습니다. 원래 카드는 보관되어 **원래 카드로 되돌리기**로 복구할 수 있습니다.
 
 ## 알아 둘 점

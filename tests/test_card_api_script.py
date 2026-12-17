@@ -68,3 +68,36 @@ def test_against_a_running_dashboard(fresh_db, monkeypatch, tmp_path, capsys):
         assert "HTTP 403" in err and "wrong" not in err and "tok-123" not in err  # the token is never printed
     finally:
         server.shutdown()
+
+
+def test_dashboard_address_falls_back_to_fly_toml(tmp_path, monkeypatch):
+    for k in cards.KEYS:
+        monkeypatch.delenv(k, raising=False)
+    (tmp_path / "fly.toml").write_text('app = "my-app"   # change to your app\'s name\n')
+    got = cards.settings(tmp_path)
+    assert got["STARWARS_URL"] == "https://my-app.fly.dev" and got["source"]["STARWARS_URL"] == "fly.toml"
+    (tmp_path / ".env").write_text("STARWARS_URL=https://other.example\n")
+    assert cards.settings(tmp_path)["STARWARS_URL"] == "https://other.example"  # files win over fly.toml
+
+
+def test_figma_ready_cleans_what_html_to_figma_gets_wrong():
+    html = """<html><head><style>
+@font-face { font-family: "Pretendard"; font-weight: 600; src: url("data:font/woff2;base64,AAA") format("woff2"); }
+@font-face { font-family: "Pretendard"; font-weight: 700; src: url("data:font/woff2;base64,BBB") format("woff2"); }
+@font-face { font-family: "Mono"; font-weight: 500; src: url("data:font/woff2;base64,CCC") format("woff2"); }
+body { font-family: "Pretendard", system-ui; } h2 { font-weight: 600; } .pg { font-family: "Mono", monospace; }
+</style></head><body>
+<section class="slide cover" id="card_01"><div class="cover-num" hidden=""><b>4 → 21</b><div>x</div></div>
+<ol><li>one</li><li hidden=""><b>03</b><span>gone</span></li></ol><p>Mono and Pretendard stay in text</p></section>
+<section class="slide" id="card_02"><p>handle<sup class="star">*</sup>로</p>
+<p class="claim"><span class="m"><i style="--d: 1.95">읽을</i></span> <span class="m"><i style="--d: 2.02">가치가</i></span></p></section>
+</body></html>"""
+    out, changes = cards.figma_ready(html)
+    assert changes == {"cards": 2, "hidden_removed": 2, "words_merged": 2, "marks_inlined": 1}
+    assert "hidden" not in out and "4 → 21" not in out and "gone" not in out and "<li>one</li>" in out
+    assert '<p class="claim">읽을 가치가</p>' in out
+    assert 'handle<b style="color: var(--c); font-weight: 700">*</b>로' in out
+    assert "AAA" not in out and "BBB" in out and "CCC" in out  # no 600 face: Noto Sans KR has none
+    assert '"Pretendard"' not in out and '"Mono"' not in out and "font-weight: 600" not in out
+    assert 'font-family: "Noto Sans KR", system-ui' in out and 'font-family: "JetBrains Mono", monospace' in out
+    assert "Mono and Pretendard stay in text" in out  # only the CSS is renamed

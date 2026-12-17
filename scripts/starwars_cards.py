@@ -4,17 +4,21 @@
     python scripts/starwars_cards.py info paper 161
     python scripts/starwars_cards.py html paper 161 /tmp/cards-paper-161.html
     python scripts/starwars_cards.py put  paper 161 3 card_03.png [--figma-url URL]
+    python scripts/starwars_cards.py figma paper 161 /tmp/cards-paper-161.html
+        (info + html in one call, cleaned for Figma's html_to_figma; prints a short JSON)
 
 Where the dashboard and the token come from, first found wins:
   1. the environment: STARWARS_URL, STARWARS_ADMIN_TOKEN
   2. .claude/settings.local.json in this repository ("env": {...})
   3. .env in this repository (STARWARS_URL=..., STARWARS_ADMIN_TOKEN=...)
+  4. for STARWARS_URL only: https://<app>.fly.dev from fly.toml
 so nothing has to be exported before Claude Code starts. The token is never
 printed. Standard library only.
 """
 import argparse
 import json
 import os
+import re
 import sys
 import urllib.error
 import urllib.request
@@ -49,12 +53,21 @@ def _from_settings(path: Path) -> dict:
     return {k: str(env[k]) for k in KEYS if env.get(k)}
 
 
+def _from_fly(path: Path) -> dict:
+    try:
+        m = re.search(r'^app\s*=\s*["\']([\w-]+)["\']', path.read_text(encoding="utf-8"), re.M)
+    except OSError:
+        return {}
+    return {"STARWARS_URL": f"https://{m.group(1)}.fly.dev"} if m else {}
+
+
 def settings(root: Path = ROOT) -> dict:
     """{STARWARS_URL, STARWARS_ADMIN_TOKEN, source} - from the environment, then the local files."""
     found, source = {}, {}
     for name, values in (("environment", {k: os.environ.get(k, "") for k in KEYS}),
                          (".claude/settings.local.json", _from_settings(root / ".claude" / "settings.local.json")),
-                         (".env", _from_dotenv(root / ".env"))):
+                         (".env", _from_dotenv(root / ".env")),
+                         ("fly.toml", _from_fly(root / "fly.toml"))):
         for k in KEYS:
             if not found.get(k) and values.get(k):
                 found[k], source[k] = values[k], name
@@ -96,15 +109,66 @@ def request(cfg, method: str, path: str, body: bytes | None = None, content_type
         raise ApiError(f"cannot reach {cfg['STARWARS_URL']}: {exc.reason}") from None
 
 
+# --- figma.html -> HTML that html_to_figma converts cleanly --------------------------
+# Figma has neither Pretendard nor the cards' "Mono" alias, and html_to_figma keeps
+# elements the page hides and splits inline runs it cannot express as text ranges into
+# separately placed layers, which overlap once Figma draws them in another font.
+
+_STYLE = re.compile(r"(<style\b[^>]*>)(.*?)(</style>)", re.S | re.I)
+_HIDDEN = re.compile(r"<([a-zA-Z][\w-]*)\b[^>]*?\shidden(?:=(?:\"[^\"]*\"|'[^']*'|[^\s>]*))?(?=[\s/>])[^>]*>")
+_VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"}
+FIGMA_FONTS = {"Pretendard": "Noto Sans KR", "Mono": "JetBrains Mono"}
+
+
+def _drop_hidden(html: str) -> tuple[str, int]:
+    """Remove every element carrying the hidden attribute, with its content."""
+    count = 0
+    while m := _HIDDEN.search(html):
+        tag, end = m.group(1).lower(), m.end()
+        if tag not in _VOID and not m.group(0).endswith("/>"):
+            depth, tags = 1, re.compile(rf"<(/?){tag}\b[^>]*>", re.I)
+            for t in tags.finditer(html, end):
+                depth += -1 if t.group(1) else 1
+                if depth == 0:
+                    end = t.end()
+                    break
+            else:
+                break  # unbalanced markup: leave the rest alone
+        html, count = html[:m.start()] + html[end:], count + 1
+    return html, count
+
+
+def _figma_css(css: str) -> str:
+    # Keep Pretendard's (and JetBrains Mono's) font data, so the page lays out as on the
+    # dashboard, but under family names Figma has: the layers then come out editable.
+    css = re.sub(r"@font-face\s*\{[^}]*font-weight:\s*600[^}]*\}", "", css)  # Noto Sans KR has no 600
+    for old, new in FIGMA_FONTS.items():
+        css = re.sub(rf"([\"']){old}\1", f'"{new}"', css)
+    return re.sub(r"font-weight:\s*600\b", "font-weight: 700", css)
+
+
+def figma_ready(html: str) -> tuple[str, dict]:
+    """The dashboard's figma.html made ready for html_to_figma, and what was changed."""
+    html, hidden = _drop_hidden(html)
+    # word-by-word animation wrappers (<span class="m"><i>word</i></span>) -> plain words
+    html, words = re.subn(r'<span class="m">\s*<([bi])\b[^>]*>(.*?)</\1>\s*</span>', r"\2", html, flags=re.S)
+    # footnote marks raised with vertical-align become separate layers: keep them inline
+    html, stars = re.subn(r'<sup class="star">(.*?)</sup>', r'<b style="color: var(--c); font-weight: 700">\1</b>',
+                          html, flags=re.S)
+    html = _STYLE.sub(lambda m: m.group(1) + _figma_css(m.group(2)) + m.group(3), html)
+    cards = len(re.findall(r'<section\b[^>]*class="slide\b', html))
+    return html, {"cards": cards, "hidden_removed": hidden, "words_merged": words, "marks_inlined": stars}
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="starwars_cards")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("check")
-    for name in ("info", "html", "put"):
+    for name in ("info", "html", "put", "figma"):
         p = sub.add_parser(name)
         p.add_argument("kind", choices=["paper", "tech"])
         p.add_argument("id", type=int)
-        if name == "html":
+        if name in ("html", "figma"):
             p.add_argument("out")
         if name == "put":
             p.add_argument("n", type=int)
@@ -125,6 +189,18 @@ def main(argv=None):
             _, data = request(cfg, "GET", f"/admin/cards/{args.kind}/{args.id}/figma.html")
             Path(args.out).write_bytes(data)
             print(f"saved {len(data):,} bytes to {args.out}")
+        elif args.cmd == "figma":
+            _, data = request(cfg, "GET", f"/api/admin/cards/{args.kind}/{args.id}")
+            info = json.loads(data)
+            if not info.get("figma_html"):
+                raise ApiError("no Figma copy of these cards yet: press 카드 다시 만들기 on the post page, then retry")
+            _, data = request(cfg, "GET", f"/admin/cards/{args.kind}/{args.id}/figma.html")
+            html, changes = figma_ready(data.decode("utf-8"))
+            Path(args.out).write_text(html, encoding="utf-8")
+            print(json.dumps({"file_name": f"STAR WARS · {info.get('title') or f'{args.kind} {args.id}'}",
+                              "cards": changes.pop("cards"), "html": args.out,
+                              "previous_figma_url": (info.get("edits") or {}).get("figma_url"),
+                              "cleaned": changes}, ensure_ascii=False))
         elif args.cmd == "put":
             from urllib.parse import quote
 
